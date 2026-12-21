@@ -83,3 +83,31 @@ fn stands_off(cx: &mut TestAppContext, appearance: &str) {
         "the {appearance} ghost reads against the strip: fill {fill:?} ground {ground:?}"
     );
 }
+
+#[gpui::test]
+fn a_torn_off_window_comes_forward_once_and_only_while_the_app_is_in_front(
+    cx: &mut TestAppContext,
+) {
+    for in_front in [true, false] {
+        let first: Browser = top_strip(cx);
+        let tab = first.new_tab(cx, "https://torn.example");
+        first.host.set_owns_foreground(in_front);
+        first.update(cx, |view, window, cx| {
+            view.tear_off(vec![tab], (400., 300.), window, cx)
+        });
+        let torn = first.state().window_order[1].clone();
+        let second = Browser::show(cx, first.host.clone(), torn);
+        let refocus_first_then_wait = |cx: &mut TestAppContext, wait: u64| {
+            first.update(cx, |_, window, _| window.activate_window());
+            cx.run_until_parked();
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(wait));
+            cx.run_until_parked();
+            cx.update(|cx| cx.active_window()) == Some(second.handle.into())
+        };
+        assert_eq!(refocus_first_then_wait(cx, 60), in_front);
+        assert!(!refocus_first_then_wait(cx, 2000));
+        second.remove_window(cx);
+        first.remove_window(cx);
+    }
+}

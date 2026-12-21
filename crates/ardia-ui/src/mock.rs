@@ -472,6 +472,7 @@ pub struct MockUiHost {
     shares: Mutex<HashMap<TabId, (TabId, crate::media::share::TabShare)>>,
     unlock_refused: Mutex<bool>,
     native_popovers: Mutex<bool>,
+    owns_foreground: Mutex<bool>,
 }
 
 thread_local! {
@@ -726,6 +727,7 @@ impl MockUiHost {
             shares: Mutex::new(HashMap::new()),
             unlock_refused: Mutex::new(false),
             native_popovers: Mutex::new(false),
+            owns_foreground: Mutex::new(true),
         })
     }
 
@@ -1111,6 +1113,10 @@ impl MockUiHost {
 
     pub fn set_downloads(&self, downloads: Option<crate::host::DownloadSettings>) {
         self.recorded.lock().downloads = downloads;
+    }
+
+    pub fn set_owns_foreground(&self, on: bool) {
+        *self.owns_foreground.lock() = on;
     }
 
     pub fn set_native_popovers(&self, on: bool) {
@@ -2704,6 +2710,10 @@ impl UiHost for MockUiHost {
 
     fn native_menu_open(&self) -> bool {
         self.recorded.lock().menus.native_menu_open
+    }
+
+    fn owns_foreground(&self) -> bool {
+        *self.owns_foreground.lock()
     }
 
     fn native_popovers(&self) -> bool {

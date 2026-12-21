@@ -16,14 +16,21 @@ use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromRect};
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, GetForegroundWindow, GetWindowRect, IsIconic, IsWindow, IsWindowVisible,
-    IsZoomed, SW_MAXIMIZE, SW_RESTORE, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos, ShowWindow,
+    GetClientRect, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId, IsIconic,
+    IsWindow, IsWindowVisible, IsZoomed, SW_MAXIMIZE, SW_RESTORE, SWP_NOACTIVATE, SWP_NOZORDER,
+    SetWindowPos, ShowWindow,
 };
 
 use crate::coordinator::AppCoordinator;
 use crate::host_window::windows_frame::{WindowBorderOffset, client_pixels};
 use crate::host_window::{CornerSample, KeyWindowOcclusion, MAX_FRAME_COORDINATE, state_geometry};
 use crate::platform::gpui_window_handle;
+
+pub(crate) fn owns_foreground() -> bool {
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut pid) };
+    pid == std::process::id()
+}
 
 const FIRST_ROUNDED_BUILD: u32 = 22000;
 const ROUNDED_RADIUS: f64 = 8.0;

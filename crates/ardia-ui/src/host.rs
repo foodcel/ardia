@@ -1115,6 +1115,10 @@ pub trait UiHost: Send + Sync + 'static {
         true
     }
 
+    fn owns_foreground(&self) -> bool {
+        true
+    }
+
     fn window_activation_changed(&self) {}
 
     fn watch_sidebar_edge(

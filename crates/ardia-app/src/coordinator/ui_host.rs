@@ -1225,6 +1225,11 @@ impl UiHost for AppCoordinator {
         platform::app_active()
     }
 
+    #[cfg(windows)]
+    fn owns_foreground(&self) -> bool {
+        crate::host_window::backend::owns_foreground()
+    }
+
     fn window_activation_changed(&self) {
         self.wake();
     }

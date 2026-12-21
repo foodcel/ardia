@@ -524,8 +524,7 @@ impl BrowserWindowView {
         {
             return;
         }
-        let frame = source
-            .frame
+        let frame = drop_source(source.frame, window.bounds())
             .map(|frame| torn_off_frame(frame, at, crate::scale::current()));
         let first = tabs[0].clone();
         self.host.dispatch(Action::TearOffTabs { tabs, frame });
@@ -538,19 +537,23 @@ impl BrowserWindowView {
             .map(|tab| tab.window_id.clone())
             .filter(|torn| *torn != self.window_id);
         if let Some(torn) = torn {
+            let host = self.host.clone();
             cx.spawn(async move |_, cx| {
                 for _ in 0..20 {
                     cx.background_executor()
                         .timer(std::time::Duration::from_millis(50))
                         .await;
-                    let shown = cx.update(|cx| {
+                    let done = cx.update(|cx| {
+                        if !host.owns_foreground() {
+                            return true;
+                        }
                         crate::window::WindowRegistry::get(&torn, cx).is_some_and(|handle| {
                             handle
                                 .update(cx, |_, window, _| window.activate_window())
                                 .is_ok()
                         })
                     });
-                    if shown {
+                    if done {
                         break;
                     }
                 }
@@ -1767,6 +1770,25 @@ impl BrowserWindowView {
 
 pub const TORN_OFF_GRAB: (f64, f64) = (90.0, 70.0);
 
+fn drop_source(
+    saved: Option<ardia_state::model::Frame>,
+    live: gpui::Bounds<gpui::Pixels>,
+) -> Option<ardia_state::model::Frame> {
+    if !crate::window::saved_frame::APP_SAVES_FRAMES {
+        return saved;
+    }
+    let (width, height) = saved
+        .map_or((live.size.width.into(), live.size.height.into()), |frame| {
+            (frame.width, frame.height)
+        });
+    Some(ardia_state::model::Frame::new(
+        live.origin.x.into(),
+        live.origin.y.into(),
+        width,
+        height,
+    ))
+}
+
 pub fn torn_off_frame(
     from: ardia_state::model::Frame,
     at: (f32, f32),
@@ -1791,6 +1813,21 @@ pub fn torn_off_frame(
 mod torn_off_tests {
     use super::*;
     use ardia_state::model::Frame;
+
+    #[test]
+    fn a_tab_dropped_from_a_maximized_window_starts_from_where_the_window_is_now() {
+        let restore = Frame::new(300.0, 150.0, 1900.0, 900.0);
+        let live = gpui::Bounds::new(
+            gpui::point(gpui::px(0.0), gpui::px(0.0)),
+            gpui::size(gpui::px(2560.0), gpui::px(1392.0)),
+        );
+        let expected = if crate::window::saved_frame::APP_SAVES_FRAMES {
+            Frame::new(0.0, 0.0, 1900.0, 900.0)
+        } else {
+            restore
+        };
+        assert_eq!(drop_source(Some(restore), live), Some(expected));
+    }
 
     #[test]
     fn a_tab_dropped_outside_opens_a_window_whose_grab_offsets_are_root_points_at_the_scale() {

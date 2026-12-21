@@ -663,7 +663,8 @@ pub fn layout_strip(
             }
             _ => 0.0,
         })
-        .sum();
+        .sum::<f32>()
+        + stacked as f32 * (GROUP_MARGIN_LEFT + GROUP_MARGIN_RIGHT);
     let widths = held.unwrap_or_else(|| {
         strip_tab_widths(&WidthInput {
             page_width,
@@ -693,8 +694,8 @@ pub fn layout_strip(
             Entry::Group { members, .. } if measures.stacks => (
                 members.iter().flat_map(Member::tabs).collect(),
                 widths.titled,
-                0.0,
-                0.0,
+                GROUP_MARGIN_LEFT,
+                GROUP_MARGIN_RIGHT,
             ),
             Entry::Group {
                 id,
@@ -1023,6 +1024,16 @@ mod tests {
         assert_eq!(layout.slots[1].tabs, vec![t("v1"), t("v2"), t("v3")]);
         assert_eq!(layout.slots[1].width, layout.widths.titled);
         assert_eq!(layout.slots[1].width, layout.slots[0].width);
+        let [_, video, shop] = &layout.slots[..] else {
+            panic!("one slot per row entry");
+        };
+        let gap = GROUP_MARGIN_RIGHT + GAP + GROUP_MARGIN_LEFT;
+        assert_eq!(shop.left, video.left + video.width + gap);
+        let mut full = row.clone();
+        full.extend(tabs(6));
+        let full = layout_strip(&full, &active, 1400.0, &measures, Fit::default(), None);
+        assert!(full.widths.titled < layout.widths.titled);
+        assert!(full.tabs_end <= 1400.0 - NEW_TAB_ROOM);
         let mut crowded = row.clone();
         crowded.extend(tabs(80));
         let tight = layout_strip(&crowded, &active, 1400.0, &measures, Fit::default(), None);

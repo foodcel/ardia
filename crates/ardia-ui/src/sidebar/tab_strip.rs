@@ -2060,7 +2060,7 @@ struct StackChip {
     last: Option<TabId>,
 }
 
-const STACK_COUNT_ROOM: f32 = 26.0;
+const STACK_COUNT_GAP: f32 = 6.0;
 
 fn stack_chip(c: &Chrome, (_, tabs): &Stack, active: &TabId) -> StackChip {
     StackChip {
@@ -2487,9 +2487,7 @@ fn strip_group(c: &Chrome, g: GroupView, ctx: &StripCtx, measures: &Measures) ->
                             .apply(div())
                             .debug_selector(|| "strip-stack-count".into())
                             .flex_none()
-                            .w(px(STACK_COUNT_ROOM))
-                            .flex()
-                            .justify_end()
+                            .pl(px(STACK_COUNT_GAP))
                             .text_color(p.text_tab)
                             .child(count.to_string()),
                     )
