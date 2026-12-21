@@ -209,6 +209,11 @@ impl Tx<'_> {
             }
         }
         let persisted = Arc::make_mut(&mut self.s.persisted);
+        let pruned = persisted
+            .held
+            .as_ref()
+            .and_then(|h| h.without_profile(id, &fallback));
+        persisted.held = pruned.map(Arc::new).or(persisted.held.take());
         persisted.parked_pins.shift_remove(id);
         persisted.pin_choices.shift_remove(id.as_str());
         persisted.pin_sync.shift_remove(id.as_str());

@@ -480,7 +480,7 @@ impl BrowserState {
             persisted: Arc::new(persisted),
             ..BrowserState::default()
         };
-        let state = state.placed_at_load(now);
+        let state = state.with_held_pins_parked(now).placed_at_load(now);
         let state = match state.settings.on_launch() {
             OnLaunch::KeepWindowsAndTabs | OnLaunch::KeepTabsUnloaded => state,
             OnLaunch::StartFresh => state.closed_for_launch(now),

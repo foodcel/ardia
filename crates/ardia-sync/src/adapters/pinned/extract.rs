@@ -459,4 +459,55 @@ mod tests {
             assert_eq!(synced, [&json!(HOME)], "{blank:?} synced without its home");
         }
     }
+
+    #[test]
+    fn pins_held_by_a_private_launch_still_sync() {
+        use ardia_state::actions::Action;
+        let ids = ardia_state::ids::IdGen::with_launch("held");
+        let mut live = BrowserState::from_session(SessionData::fresh(LoadOptions::default()), 0);
+        let opened = live.apply(
+            Action::OpenWindow {
+                kind: ardia_state::windows::WindowKind::Main,
+                profile: None,
+                url: Some(HOME.into()),
+                frame: None,
+            },
+            1,
+            &ids,
+        );
+        let window = opened.unwrap().window.unwrap();
+        let tab = live.windows[&window].tab_ids[0].clone();
+        let profile = live.tabs[&tab].profile_id.clone();
+        let pin = Some(ardia_state::model::TabPin::Row);
+        live.apply(
+            Action::PinTabs {
+                tabs: vec![tab],
+                pin,
+            },
+            2,
+            &ids,
+        )
+        .unwrap();
+        let synced = |s: &BrowserState| {
+            let values = pinned_values(s, &profile, &|_| None, &HashMap::new(), 3);
+            values.values().filter(|v| v["u"] == json!(HOME)).count()
+        };
+        assert_eq!(synced(&live), 1);
+        let dir = tempfile::tempdir().unwrap();
+        let doc = serde_json::to_vec(&live.to_session_value()).unwrap();
+        let session = ardia_state::persistence::session::SESSION;
+        std::fs::write(dir.path().join(session), doc).unwrap();
+        let held = LoadOptions {
+            hold_saved_windows: true,
+            ..LoadOptions::default()
+        };
+        let data = ardia_state::DataDir::new(dir.path());
+        let (state, _, _) = ardia_state::store::load_state(&data, held, 4);
+        assert!(state.windows.is_empty());
+        assert_eq!(
+            synced(&state),
+            1,
+            "a held pin must not look deleted to sync"
+        );
+    }
 }

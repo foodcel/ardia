@@ -337,6 +337,16 @@ fn an_empty_tab_folded_in_a_group_is_left_there_and_a_fresh_one_shows() {
     assert_eq!(again.active(&window), shown);
 }
 
+fn pinned_urls<'a>(state: &'a BrowserState, window: &WindowId) -> Vec<&'a str> {
+    state.windows[window]
+        .tab_ids
+        .iter()
+        .map(|t| &state.tabs[t])
+        .filter(|t| t.pin.is_some())
+        .map(|t| t.url.as_str())
+        .collect()
+}
+
 fn saved_from(state: &BrowserState, now: i64) -> BrowserState {
     let (_dir, data) = data_dir_with(&[(SESSION, state.session_json().as_bytes())]);
     let (restored, report, _) = load_state(&data, LoadOptions::default(), now);
@@ -364,9 +374,14 @@ fn a_held_launch_shows_no_saved_window_and_saves_every_one_back() {
         "a held launch shows no saved window"
     );
     assert!(state.tabs.is_empty());
+    assert!(
+        !state.persisted.parked_pins.is_empty(),
+        "held pins stay parked for sync and new windows"
+    );
 
     let restored = saved_from(&state, world.now + 120_000);
     assert_eq!(*restored.window_order, vec![window.clone(), second.clone()]);
+    assert_eq!(pinned_urls(&restored, &window), ["https://pinned.test/"]);
     for tab in tabs.iter().chain([&other]) {
         assert_eq!(restored.tabs[tab].url, world.state.tabs[tab].url);
         assert_eq!(
@@ -379,9 +394,31 @@ fn a_held_launch_shows_no_saved_window_and_saves_every_one_back() {
     during.ids = ardia_state::ids::IdGen::with_launch("held-launch");
     during.now = world.now + 90_000;
     let opened = during.open();
+    assert_eq!(
+        pinned_urls(&during.state, &opened),
+        ["https://pinned.test/"]
+    );
     let fresh = during.open_tab(&opened, "https://fresh.test/");
     let restored = saved_from(&during.state, world.now + 120_000);
     assert_eq!(*restored.window_order, vec![window, second, opened]);
     assert_eq!(restored.tabs[&fresh].url, "https://fresh.test/");
     assert_eq!(restored.tabs[&other].url, "https://other.test/");
+}
+
+#[test]
+fn a_held_launch_keeps_windows_its_saved_order_leaves_out() {
+    let (mut world, window, _) = browsing();
+    let unlisted = world.open();
+    world.open_tab(&unlisted, "https://unlisted.test/");
+    let mut doc = world.state.to_session_value();
+    doc["windowOrder"] = json!([window.as_str()]);
+    let text = serde_json::to_vec(&doc).expect("a session document");
+    let (_dir, data) = data_dir_with(&[(SESSION, &text)]);
+    let held = LoadOptions {
+        hold_saved_windows: true,
+        ..LoadOptions::default()
+    };
+    let (state, _, _) = load_state(&data, held, world.now + 60_000);
+    let restored = saved_from(&state, world.now + 120_000);
+    assert_eq!(*restored.window_order, vec![window, unlisted]);
 }

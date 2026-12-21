@@ -1,10 +1,13 @@
 use super::SessionData;
 use crate::groups::TabGroup;
-use crate::ids::{GroupId, SplitId, TabId, WindowId};
+use crate::ids::{GroupId, ProfileId, SplitId, TabId, WindowId};
+use crate::model::Millis;
 use crate::splits::SplitView;
+use crate::state::BrowserState;
 use crate::tabs::Tab;
 use crate::windows::BrowserWindow;
 use indexmap::IndexMap;
+use std::sync::Arc;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct HeldSession {
@@ -24,9 +27,15 @@ impl HeldSession {
     }
 
     fn take(data: &mut SessionData) -> HeldSession {
+        let mut window_order: Vec<WindowId> = Vec::new();
+        for id in data.window_order.iter().chain(data.windows.keys()) {
+            if data.windows.contains_key(id) && !window_order.contains(id) {
+                window_order.push(id.clone());
+            }
+        }
         HeldSession {
             windows: std::mem::take(&mut data.windows),
-            window_order: std::mem::take(&mut data.window_order),
+            window_order,
             focused_window_id: data.focused_window_id.take(),
             tabs: std::mem::take(&mut data.tabs),
             groups: std::mem::take(&mut data.groups),
@@ -34,10 +43,106 @@ impl HeldSession {
         }
     }
 
+    pub(crate) fn without_profile(
+        &self,
+        profile: &ProfileId,
+        fallback: &ProfileId,
+    ) -> Option<Self> {
+        let touched = self.tabs.values().any(|t| &t.profile_id == profile)
+            || self.groups.values().any(|g| &g.profile_id == profile)
+            || self.windows.values().any(|w| &w.profile_id == profile);
+        if !touched {
+            return None;
+        }
+        let mut held = self.clone();
+        held.tabs.retain(|_, t| &t.profile_id != profile);
+        held.groups.retain(|_, g| &g.profile_id != profile);
+        for w in held.windows.values_mut() {
+            w.tab_ids.retain(|t| held.tabs.contains_key(t));
+            w.active_tab_ids.shift_remove(profile);
+            if &w.profile_id == profile {
+                w.profile_id = fallback.clone();
+            }
+        }
+        Some(held)
+    }
+
     pub fn saved_windows(&self) -> impl Iterator<Item = &BrowserWindow> + Clone {
         self.window_order
             .iter()
             .filter_map(|id| self.windows.get(id))
             .filter(|w| w.kind.is_saved())
+    }
+}
+
+impl BrowserState {
+    pub(crate) fn with_held_pins_parked(mut self, now: Millis) -> BrowserState {
+        let Some(held) = self.persisted.held.clone() else {
+            return self;
+        };
+        let mut settings = (*self.settings).clone();
+        settings.restore_session = false;
+        let data = SessionData {
+            profiles: self
+                .profiles
+                .iter()
+                .map(|(id, p)| (id.clone(), (**p).clone()))
+                .collect(),
+            profile_order: (*self.profile_order).clone(),
+            settings,
+            windows: held.windows.clone(),
+            window_order: held.window_order.clone(),
+            tabs: held.tabs.clone(),
+            groups: held.groups.clone(),
+            splits: held.splits.clone(),
+            ..SessionData::default()
+        };
+        let (closed, _) = BrowserState::hydrate(data, now);
+        let persisted = Arc::make_mut(&mut self.persisted);
+        for (profile, pins) in &closed.persisted.parked_pins {
+            persisted
+                .parked_pins
+                .entry(profile.clone())
+                .or_insert_with(|| pins.clone());
+        }
+        self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::windows::WindowKind;
+
+    #[test]
+    fn deleting_a_profile_prunes_its_held_tabs_and_rehomes_its_windows() {
+        let (kept, gone) = (ProfileId::new("kept"), ProfileId::new("gone"));
+        let window = WindowId::new("window");
+        let mut held = HeldSession::default();
+        let mut row = BrowserWindow::new(window.clone(), WindowKind::Main, gone.clone(), 0);
+        for (id, profile) in [("a", &kept), ("b", &gone)] {
+            let tab = TabId::new(id);
+            row.tab_ids.push(tab.clone());
+            row.active_tab_ids.insert(profile.clone(), tab.clone());
+            let url = format!("https://{id}.test/");
+            held.tabs.insert(
+                tab.clone(),
+                Tab::new(tab, window.clone(), profile.clone(), url, 0),
+            );
+        }
+        held.windows.insert(window.clone(), row);
+        held.window_order.push(window.clone());
+        assert_eq!(held.without_profile(&ProfileId::new("other"), &kept), None);
+        let pruned = held
+            .without_profile(&gone, &kept)
+            .expect("the profile had held rows");
+        assert_eq!(
+            pruned.tabs.keys().cloned().collect::<Vec<_>>(),
+            [TabId::new("a")]
+        );
+        let row = &pruned.windows[&window];
+        assert_eq!(row.tab_ids, [TabId::new("a")]);
+        assert_eq!(row.profile_id, kept);
+        assert!(!row.active_tab_ids.contains_key(&gone));
     }
 }
