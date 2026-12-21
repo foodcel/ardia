@@ -43,7 +43,11 @@ impl DragGeometry {
                     }
                     Entry::Group { id, collapsed, .. } => SlotKind::Group {
                         id: id.clone(),
-                        chip_width: strip_group_width(state, id, self.stacked),
+                        chip_width: if self.stacked {
+                            slot.width
+                        } else {
+                            strip_group_width(state, id)
+                        },
                         collapsed: *collapsed,
                     },
                     _ => return None,

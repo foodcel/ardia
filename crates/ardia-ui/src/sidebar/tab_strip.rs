@@ -2465,7 +2465,13 @@ fn strip_group(c: &Chrome, g: GroupView, ctx: &StripCtx, measures: &Measures) ->
                     TextRole::SupportingStrong
                         .apply(div())
                         .ml(px(GROUP_TITLE_GAP - GROUP_NAME_INSET))
-                        .w(px(name_width))
+                        .map(|this| {
+                            if g.stack.is_some() {
+                                this.flex_1().min_w_0()
+                            } else {
+                                this.w(px(name_width))
+                            }
+                        })
                         .px(px(GROUP_NAME_INSET))
                         .text_color(if shown.is_some() || stack_active {
                             p.text
@@ -3389,12 +3395,12 @@ pub(crate) fn slot_outer_span(entry: &Entry, slot: &Slot) -> (f32, f32) {
     }
 }
 
-fn strip_group_width(state: &ardia_state::BrowserState, id: &GroupId, stacked: bool) -> f32 {
+fn strip_group_width(state: &ardia_state::BrowserState, id: &GroupId) -> f32 {
     group_chip_width(
         group_chip_frame(),
         measured(&group_name(state, id), type_size::small()),
         GROUP_TITLE_MAX,
-    ) + if stacked { STACK_COUNT_ROOM } else { 0.0 }
+    )
 }
 
 #[derive(Debug)]
@@ -3459,7 +3465,7 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
         }
     }
     let stacked = !rows.stacks.is_empty();
-    let group_chip = |id: &GroupId| strip_group_width(c.state, id, stacked);
+    let group_chip = |id: &GroupId| strip_group_width(c.state, id);
     let folder_chip = |id: &GroupId| folder_chip_width(c, id);
     let room_for_new_tab = new_tab_room(c.state.settings.show_tab_menu_button);
     let flare = if frame.floating { 0.0 } else { FLARE };
@@ -3473,6 +3479,7 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
             folder_chip: &folder_chip,
             needs_title: &titled,
             new_tab_room: room_for_new_tab,
+            stacks: stacked,
         };
         let sleepers = || ardia_state::strip_mode::sleepers_by_idle(c.state, window_id);
         crate::sidebar::strip_modes::with(&c.window.id, |s| {
@@ -3518,6 +3525,7 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
         folder_chip: &folder_chip,
         needs_title: &needs,
         new_tab_room: room_for_new_tab,
+        stacks: stacked,
     };
     let count = strip_ids.len();
     let (was_count, was_width, seeded) =
@@ -3885,6 +3893,13 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
                 .unwrap_or(order.len())
         }),
     );
+    let shown_chip = |id: &GroupId| {
+        if stacked {
+            layout.widths.titled
+        } else {
+            group_chip(id)
+        }
+    };
     let (gliding, resizing) = crate::sidebar::strip_motion::with(&c.window.id, |m| {
         let widths = entries
             .iter()
@@ -3903,7 +3918,7 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
                     members,
                 } => {
                     let target =
-                        group_target_width(group_chip(id), *collapsed, members, &ctx, &measures);
+                        group_target_width(shown_chip(id), *collapsed, members, &ctx, &measures);
                     m.group(&format!("group:{id}"), !*collapsed, target, now, still)
                         .1
                 }
@@ -3944,7 +3959,7 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
                             if let Some((rel_x, member_w)) = group_active_span(
                                 c,
                                 id,
-                                group_chip(id),
+                                shown_chip(id),
                                 *collapsed,
                                 members,
                                 &ctx,
@@ -4104,7 +4119,7 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
                         id,
                         collapsed: *collapsed,
                         members,
-                        chip: group_chip(id),
+                        chip: shown_chip(id),
                         drawn: drawn.get(slot_index).copied(),
                         glide: group_glide,
                         stack: rows
@@ -4616,6 +4631,7 @@ pub fn stack_row(c: &Chrome, rect: Rect) -> Option<AnyElement> {
         folder_chip: &no_chip,
         needs_title: &needs_title,
         new_tab_room: room,
+        stacks: false,
     };
     let fit = if crate::sidebar::strip_modes::list_mode(c.state, c.window.id.as_str())
         == ardia_state::settings::TabStripMode::Classic
@@ -5272,6 +5288,7 @@ mod tests {
             folder_chip: &folder,
             needs_title: &none,
             new_tab_room: NEW_TAB_ROOM,
+            stacks: false,
         };
         let mut entries = Vec::new();
         for i in 0..10 {
@@ -5381,6 +5398,7 @@ mod tests {
             folder_chip: &|_| 60.0,
             needs_title: &needs_fn,
             new_tab_room: 32.0,
+            stacks: false,
         };
         let layout_w = member_width(&split, widths, &p3, &measures);
         let chip_w = split_chip_width(&split, &ctx);

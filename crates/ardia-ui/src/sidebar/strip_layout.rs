@@ -488,6 +488,7 @@ pub struct Measures<'a> {
     pub folder_chip: &'a dyn Fn(&GroupId) -> f32,
     pub needs_title: &'a dyn Fn(&TabId) -> bool,
     pub new_tab_room: f32,
+    pub stacks: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -631,7 +632,14 @@ pub fn layout_strip(
     let wide_shown = visible_tabs.contains(active);
     let others: Vec<&TabId> = visible_tabs.iter().filter(|t| *t != active).collect();
     let compact_shown = others.iter().filter(|t| !(measures.needs_title)(t)).count();
-    let titled_shown = others.len() - compact_shown;
+    let stacked = if measures.stacks {
+        rows.iter()
+            .filter(|e| matches!(e, Entry::Group { .. }))
+            .count()
+    } else {
+        0
+    };
+    let titled_shown = others.len() - compact_shown + stacked;
     let groups: Vec<GroupRoom> = rows
         .iter()
         .filter_map(|e| match e {
@@ -639,7 +647,7 @@ pub fn layout_strip(
                 id,
                 collapsed,
                 members,
-            } => Some(GroupRoom {
+            } if !measures.stacks => Some(GroupRoom {
                 chip: (measures.group_chip)(id),
                 expanded: !collapsed && !members.is_empty(),
                 shown: members.iter().any(|m| m.holds(active)),
@@ -682,6 +690,12 @@ pub fn layout_strip(
                 0.0,
                 0.0,
             ),
+            Entry::Group { members, .. } if measures.stacks => (
+                members.iter().flat_map(Member::tabs).collect(),
+                widths.titled,
+                0.0,
+                0.0,
+            ),
             Entry::Group {
                 id,
                 collapsed,
@@ -715,7 +729,7 @@ pub fn layout_strip(
         widths,
         slots,
         tabs_end: dock_span(dock_cells) + end,
-        tabs_shrink: !visible_tabs.is_empty(),
+        tabs_shrink: !visible_tabs.is_empty() || stacked > 0,
         wide_shown,
         compact_shown,
         titled_shown,
@@ -999,6 +1013,7 @@ mod tests {
             folder_chip: &chip,
             needs_title: &none,
             new_tab_room: NEW_TAB_ROOM,
+            stacks: true,
         };
         let focused = t("v3");
         let active = row_active(&stacks, &focused);
@@ -1006,7 +1021,13 @@ mod tests {
         assert_eq!(row_active(&stacks, &t("loose")), t("loose"));
         let layout = layout_strip(&row, &active, 1400.0, &measures, Fit::default(), None);
         assert_eq!(layout.slots[1].tabs, vec![t("v1"), t("v2"), t("v3")]);
-        assert_eq!(layout.slots[1].width, chip(&GroupId::new("video")));
+        assert_eq!(layout.slots[1].width, layout.widths.titled);
+        assert_eq!(layout.slots[1].width, layout.slots[0].width);
+        let mut crowded = row.clone();
+        crowded.extend(tabs(80));
+        let tight = layout_strip(&crowded, &active, 1400.0, &measures, Fit::default(), None);
+        assert!(tight.widths.titled < layout.widths.titled);
+        assert_eq!(tight.slots[1].width, tight.widths.titled);
         assert_eq!(
             stacks[0],
             (GroupId::new("video"), vec![t("v1"), t("v2"), t("v3")])
@@ -1029,6 +1050,7 @@ mod tests {
             folder_chip: &chip,
             needs_title: &none,
             new_tab_room: NEW_TAB_ROOM,
+            stacks: false,
         };
         let entries = tabs(3);
         let layout = layout_strip(
@@ -1058,6 +1080,7 @@ mod tests {
             folder_chip: &chip,
             needs_title: &none,
             new_tab_room: NEW_TAB_ROOM,
+            stacks: false,
         };
         let entries = tabs(30);
         let active = TabId::new("t3");
@@ -1084,9 +1107,11 @@ mod tests {
             folder_chip: &chip,
             needs_title: &none,
             new_tab_room: new_tab_room(true),
+            stacks: false,
         };
         let without = Measures {
             new_tab_room: new_tab_room(false),
+            stacks: false,
             ..with_button
         };
         let entries = tabs(30);

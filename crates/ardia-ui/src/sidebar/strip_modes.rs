@@ -74,6 +74,7 @@ pub fn folded_sleepers(
             folder_chip: measures.folder_chip,
             needs_title: &needs,
             new_tab_room: measures.new_tab_room,
+            stacks: measures.stacks,
         };
         layout_strip(entries, active, page_width, &trial, EVEN_FIT, None).tabs_end <= limit
     })
@@ -740,6 +741,7 @@ mod tests {
             folder_chip: &none,
             needs_title: needs,
             new_tab_room: NEW_TAB_ROOM,
+            stacks: false,
         }
     }
 

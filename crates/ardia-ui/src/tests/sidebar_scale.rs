@@ -241,12 +241,14 @@ fn top_strip_400_tabs_culls_with_merged_spacers_and_matches_exact_layout(cx: &mu
         folder_chip: &folder,
         needs_title: &needs_linear,
         new_tab_room: NEW_TAB_ROOM,
+        stacks: false,
     };
     let measures_hash = Measures {
         group_chip: &chip,
         folder_chip: &folder,
         needs_title: &needs_hash,
         new_tab_room: NEW_TAB_ROOM,
+        stacks: false,
     };
     let at_linear = Instant::now();
     let fit_linear = strip_fit(&entries, &active, 1400.0, &measures_linear);
