@@ -2599,6 +2599,11 @@ fn a_plugin_moves_a_tab_into_another_window_and_it_stays_the_same_tab() {
         .expect("a second window")
         .window
         .expect("its id");
+    let showing = store
+        .snapshot()
+        .active_tab(second.as_str())
+        .map(|active| active.id.clone())
+        .expect("the second window shows a page");
     world.plugin(
         "mover",
         manifest("mover", json!({ "tabs": true })),
@@ -2639,6 +2644,13 @@ void run();
         "moved, not closed and reopened"
     );
     assert!(state.windows[&second].tab_ids.contains(&tab));
+    assert_eq!(
+        state
+            .active_tab(second.as_str())
+            .map(|active| active.id.clone()),
+        Some(showing),
+        "the moved tab arrives in the background"
+    );
 }
 
 #[test]

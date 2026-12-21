@@ -767,12 +767,16 @@ pub fn tabs_module_with_watch(ctx: &Arc<PluginCtx>, watch: bool) -> HostModule {
                     if !window_visible(&state, &window, ctx.effective.private_windows) {
                         return Err(format!("there's no window {raw}"));
                     }
+                    let kept = state.active_tab(window.as_str()).map(|active| active.id.clone());
                     ctx.audit.record("tabs", &format!("move {tab} {window}"));
                     ctx.env.dispatch(Action::MoveTabs {
                         tabs: vec![tab],
                         window,
                         before: None,
                     })?;
+                    if let Some(kept) = kept {
+                        ctx.env.dispatch(Action::ActivateTab { tab: kept })?;
+                    }
                     Ok(Value::Null)
                 });
             },
