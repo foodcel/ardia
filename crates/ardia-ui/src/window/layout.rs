@@ -119,7 +119,8 @@ impl ChromeLayout {
 
     fn reserve_side_panel_room_beside(&mut self, room: f32, undocked_room: f32) {
         let narrowed = (self.card.w - room).max(0.0);
-        if let Some(corner) = self.caption_corner.as_mut() {
+        let card_top = self.card.y;
+        if let Some(corner) = self.caption_corner.as_mut().filter(|at| at[1] >= card_top) {
             corner[0] = (corner[0] - (self.card.w - narrowed))
                 .max(crate::window::caption_buttons::corner_floor());
         }

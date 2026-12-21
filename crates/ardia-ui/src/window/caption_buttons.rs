@@ -3010,6 +3010,48 @@ mod tests {
     }
 
     #[gpui::test]
+    fn opening_a_side_panel_leaves_the_tab_strip_buttons_in_place(cx: &mut gpui::TestAppContext) {
+        crate::sidebar::motion_clock::step_by_hand();
+        let _pin = Pinned::on(Platform::Windows);
+        let browser = crate::tests::support::Browser::open_on(cx, Platform::Windows);
+        browser.set_tab_layout(cx, ardia_state::model::TabLayout::Top);
+        browser.redraw(cx);
+        let before = browser.drawn(cx, "caption-corner");
+        let card = |browser: &crate::tests::support::Browser, cx: &mut gpui::TestAppContext| {
+            browser.view(cx, |view| {
+                view.layout.as_ref().map_or(0.0, |layout| layout.card.w)
+            })
+        };
+        let wide = card(&browser, cx);
+        browser.host.set_side_panel(
+            browser.window.clone(),
+            Some(crate::host_data::SidePanelView {
+                extension_id: "a".into(),
+                title: "Alpha".into(),
+                icon: None,
+                view: Some(crate::tests::support::handle_of(0x7100)),
+            }),
+        );
+        for _ in 0..4 {
+            crate::sidebar::motion_clock::advance(std::time::Duration::from_millis(400));
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(400));
+            browser.redraw(cx);
+        }
+        let narrow = card(&browser, cx);
+        assert!(
+            narrow < wide - 100.0,
+            "the side panel takes its room: {wide} -> {narrow}"
+        );
+        assert_eq!(
+            browser.drawn(cx, "caption-corner"),
+            before,
+            "the strip spans the window, so a side panel under it leaves its buttons off the tabs"
+        );
+        crate::sidebar::motion_clock::run_freely();
+    }
+
+    #[gpui::test]
     fn pressing_a_caption_button_never_starts_a_window_drag(cx: &mut gpui::TestAppContext) {
         let _pin = Pinned::on(Platform::Windows);
         let sharing = crate::tests::sharing::on("caption-buttons-no-drag");
