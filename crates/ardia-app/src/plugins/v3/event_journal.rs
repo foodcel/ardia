@@ -150,6 +150,34 @@ enum DiskOp {
     Flush(mpsc::Sender<()>),
 }
 
+#[derive(Clone, Copy)]
+struct RewriteIo {
+    replace: fn(&Path, &[u8]) -> std::io::Result<()>,
+    overwrite: fn(&Path, &[u8]) -> std::io::Result<()>,
+}
+
+impl RewriteIo {
+    const DISK: Self = Self {
+        replace: replace_atomically,
+        overwrite: overwrite_in_place,
+    };
+}
+
+fn replace_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    ardia_fs::durable::replace(path, bytes, ardia_fs::durable::Options::PLAIN.private())
+}
+
+fn overwrite_in_place(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(path)?;
+    set_private_file(path);
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
 struct Inner {
     path: Option<PathBuf>,
     disk_bytes: u64,
@@ -164,6 +192,7 @@ pub struct EventJournal {
     disk_tx: Mutex<Option<mpsc::Sender<DiskOp>>>,
     rewrite_dirty: Arc<AtomicBool>,
     pending_wipes: Arc<Mutex<Vec<(PathBuf, String)>>>,
+    rewrite_io: RewriteIo,
 }
 
 fn non_private_window(state: &BrowserState, window: &ardia_state::WindowId) -> bool {
@@ -219,6 +248,7 @@ impl EventJournal {
             disk_tx: Mutex::new(None),
             rewrite_dirty: Arc::new(AtomicBool::new(false)),
             pending_wipes: Arc::new(Mutex::new(Vec::new())),
+            rewrite_io: RewriteIo::DISK,
         }
     }
 
@@ -235,6 +265,7 @@ impl EventJournal {
             disk_tx: Mutex::new(None),
             rewrite_dirty: Arc::new(AtomicBool::new(false)),
             pending_wipes: Arc::new(Mutex::new(Vec::new())),
+            rewrite_io: RewriteIo::DISK,
         }
     }
 
@@ -244,13 +275,14 @@ impl EventJournal {
             let (tx, rx) = mpsc::channel::<DiskOp>();
             let dirty = Arc::clone(&self.rewrite_dirty);
             let pending_wipes = Arc::clone(&self.pending_wipes);
+            let rewrite_io = self.rewrite_io;
             if crate::counted::thread_under(
                 "ardia-plugin-journal",
                 crate::counted::token(),
                 move || {
                     let mut writer = DiskWriter::default();
                     while let Ok(op) = rx.recv() {
-                        run_disk_op(op, &dirty, &pending_wipes, &mut writer);
+                        run_disk_op(op, &dirty, &pending_wipes, &mut writer, rewrite_io);
                     }
                 },
             )
@@ -263,7 +295,13 @@ impl EventJournal {
             let _ = tx.send(op);
         } else {
             let mut writer = DiskWriter::default();
-            run_disk_op(op, &self.rewrite_dirty, &self.pending_wipes, &mut writer);
+            run_disk_op(
+                op,
+                &self.rewrite_dirty,
+                &self.pending_wipes,
+                &mut writer,
+                self.rewrite_io,
+            );
         }
     }
 
@@ -801,6 +839,7 @@ fn run_disk_op(
     rewrite_dirty: &AtomicBool,
     pending_wipes: &Mutex<Vec<(PathBuf, String)>>,
     writer: &mut DiskWriter,
+    rewrite_io: RewriteIo,
 ) {
     retry_pending_wipes(pending_wipes);
     match op {
@@ -823,12 +862,8 @@ fn run_disk_op(
                     text.push_str(&line);
                     text.push('\n');
                 }
-                succeeded = ardia_fs::durable::replace(
-                    &path,
-                    text.as_bytes(),
-                    ardia_fs::durable::Options::PLAIN.private(),
-                )
-                .is_ok();
+                succeeded = (rewrite_io.replace)(&path, text.as_bytes()).is_ok()
+                    || (rewrite_io.overwrite)(&path, text.as_bytes()).is_ok();
             }
             if succeeded {
                 rewrite_dirty.store(false, Ordering::Release);
@@ -1082,16 +1117,13 @@ mod tests {
         );
     }
 
-    #[test]
-    fn opening_an_oversized_journal_preserves_cursor_and_recent_events() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir
-            .path()
+    fn write_oversized_journal(data_dir: &Path) -> PathBuf {
+        let path = data_dir
             .join(super::super::grants::GRANTS_FOLDER)
             .join(JOURNAL_FILE);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let pad = "x".repeat(4096);
-        let mut file = std::fs::File::create(&path).unwrap();
+        let mut text = String::new();
         for seq in 1..=2200u64 {
             let line = serde_json::to_string(&JournalEvent {
                 seq,
@@ -1100,16 +1132,106 @@ mod tests {
                 payload: json!({ "pad": pad }),
             })
             .unwrap();
-            writeln!(file, "{line}").unwrap();
+            text.push_str(&line);
+            text.push('\n');
         }
+        std::fs::write(&path, text).unwrap();
         assert!(std::fs::metadata(&path).unwrap().len() > MAX_JOURNAL_FILE_BYTES);
+        path
+    }
 
-        let reopened = EventJournal::open(dir.path(), true);
+    fn refuse(_: &Path, _: &[u8]) -> std::io::Result<()> {
+        Err(std::io::Error::other("refused"))
+    }
+
+    fn reopen_and_compact(dir: &Path, rewrite_io: RewriteIo) -> EventJournal {
+        let mut reopened = EventJournal::open(dir, true);
+        reopened.rewrite_io = rewrite_io;
         assert_eq!(reopened.latest_cursor(), 2200);
         let next = reopened.record("changed", json!({ "topics": ["tabs"] }));
         assert_eq!(next, 2201);
         reopened.flush();
+        reopened
+    }
+
+    #[test]
+    fn opening_an_oversized_journal_preserves_cursor_and_recent_events() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_oversized_journal(dir.path());
+        reopen_and_compact(dir.path(), RewriteIo::DISK);
         assert!(std::fs::metadata(&path).unwrap().len() <= MAX_JOURNAL_FILE_BYTES);
+        assert_eq!(EventJournal::open(dir.path(), true).latest_cursor(), 2201);
+    }
+
+    #[test]
+    fn compaction_never_leaves_the_journal_oversized_when_the_atomic_replace_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_oversized_journal(dir.path());
+        let journal = reopen_and_compact(
+            dir.path(),
+            RewriteIo {
+                replace: refuse,
+                overwrite: overwrite_in_place,
+            },
+        );
+        assert!(!journal.rewrite_dirty.load(Ordering::Acquire));
+        assert!(std::fs::metadata(&path).unwrap().len() <= MAX_JOURNAL_FILE_BYTES);
+        let reread = EventJournal::open(dir.path(), true);
+        assert_eq!(reread.latest_cursor(), 2201);
+        assert_eq!(
+            reread.since(2199, 10, None)["events"][0]["seq"],
+            json!(2200)
+        );
+    }
+
+    #[test]
+    fn every_rewrite_outcome_compacts_purges_or_stays_dirty_for_retry() {
+        let compacted = "{\"seq\":9}\n";
+        for replace_ok in [true, false] {
+            for overwrite_ok in [true, false] {
+                for for_purge in [true, false] {
+                    let dir = tempfile::tempdir().unwrap();
+                    let path = dir.path().join(JOURNAL_FILE);
+                    std::fs::write(&path, "stale\n").unwrap();
+                    let dirty = AtomicBool::new(!for_purge);
+                    let rewrite_io = RewriteIo {
+                        replace: if replace_ok {
+                            replace_atomically
+                        } else {
+                            refuse
+                        },
+                        overwrite: if overwrite_ok {
+                            overwrite_in_place
+                        } else {
+                            refuse
+                        },
+                    };
+                    run_disk_op(
+                        DiskOp::Rewrite {
+                            path: path.clone(),
+                            lines: vec!["{\"seq\":9}".to_string()].into_iter(),
+                            for_purge,
+                        },
+                        &dirty,
+                        &Mutex::new(Vec::new()),
+                        &mut DiskWriter::default(),
+                        rewrite_io,
+                    );
+                    let case = (replace_ok, overwrite_ok, for_purge);
+                    let on_disk = std::fs::read_to_string(&path).ok();
+                    if replace_ok || overwrite_ok {
+                        assert_eq!(on_disk.as_deref(), Some(compacted), "{case:?}");
+                        assert!(!dirty.load(Ordering::Acquire), "{case:?}");
+                    } else if for_purge {
+                        assert_eq!(on_disk, None, "{case:?}");
+                        assert!(dirty.load(Ordering::Acquire), "{case:?}");
+                    } else {
+                        assert_eq!(on_disk.as_deref(), Some("stale\n"), "{case:?}");
+                        assert!(dirty.load(Ordering::Acquire), "{case:?}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
