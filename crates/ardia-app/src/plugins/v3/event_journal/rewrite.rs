@@ -12,7 +12,7 @@ pub(super) struct RewriteIo {
 impl RewriteIo {
     pub(super) const DISK: Self = Self {
         replace: replace_atomically,
-        stage: replace_atomically,
+        stage: stage_durably,
         overwrite: overwrite_in_place,
     };
 
@@ -28,8 +28,7 @@ impl RewriteIo {
                 }
             }
         }
-        let _ = std::fs::remove_file(&recovery);
-        true
+        retired(&recovery)
     }
 }
 
@@ -39,20 +38,23 @@ pub(super) fn recovery_path(path: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-pub(super) fn recovered(path: &Path, max_bytes: u64) -> PathBuf {
+fn retired(recovery: &Path) -> bool {
+    match std::fs::remove_file(recovery) {
+        Ok(()) => true,
+        Err(problem) => problem.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
+pub(super) fn recovered(path: &Path, max_bytes: u64) -> (PathBuf, bool) {
     let recovery = recovery_path(path);
     let staged = std::fs::metadata(&recovery).is_ok_and(|meta| meta.len() <= max_bytes);
-    if !staged {
-        let _ = std::fs::remove_file(&recovery);
-        return path.to_path_buf();
+    let Some(bytes) = staged.then(|| std::fs::read(&recovery).ok()).flatten() else {
+        return (path.to_path_buf(), !retired(&recovery));
+    };
+    if overwrite_in_place(path, &bytes).is_err() {
+        return (recovery, true);
     }
-    match std::fs::read(&recovery).and_then(|bytes| overwrite_in_place(path, &bytes)) {
-        Ok(()) => {
-            let _ = std::fs::remove_file(&recovery);
-            path.to_path_buf()
-        }
-        Err(_) => recovery,
-    }
+    (path.to_path_buf(), !retired(&recovery))
 }
 
 fn refused_replacement(problem: &std::io::Error) -> bool {
@@ -61,6 +63,10 @@ fn refused_replacement(problem: &std::io::Error) -> bool {
         problem.kind(),
         StorageFull | QuotaExceeded | FileTooLarge | WriteZero | OutOfMemory
     )
+}
+
+fn stage_durably(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    ardia_fs::durable::replace_durably(path, bytes, ardia_fs::durable::Options::PLAIN.private())
 }
 
 pub(super) fn replace_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -76,4 +82,12 @@ pub(super) fn overwrite_in_place(path: &Path, bytes: &[u8]) -> std::io::Result<(
     set_private_file(path);
     file.write_all(bytes)?;
     file.sync_all()
+}
+
+pub(super) fn open_journal(path: Option<&Path>, max_bytes: u64) -> (Option<std::fs::File>, bool) {
+    let Some(path) = path else {
+        return (None, false);
+    };
+    let (source, unrestored) = recovered(path, max_bytes);
+    (std::fs::File::open(source).ok(), unrestored)
 }

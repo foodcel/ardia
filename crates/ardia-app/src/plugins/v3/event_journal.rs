@@ -187,9 +187,8 @@ impl EventJournal {
         let mut events = VecDeque::new();
         let mut next_seq = 1u64;
         let mut disk_bytes = 0u64;
-        if let Some(path) = path.as_ref()
-            && let Ok(file) = std::fs::File::open(rewrite::recovered(path, MAX_JOURNAL_FILE_BYTES))
-        {
+        let (file, unrestored) = rewrite::open_journal(path.as_deref(), MAX_JOURNAL_FILE_BYTES);
+        if let Some(file) = file {
             disk_bytes = file.metadata().map(|meta| meta.len()).unwrap_or(0);
             let mut reader = BufReader::new(file);
             let mut buf = Vec::new();
@@ -221,7 +220,7 @@ impl EventJournal {
                 diff: DiffState::default(),
             }),
             disk_tx: Mutex::new(None),
-            rewrite_dirty: Arc::new(AtomicBool::new(false)),
+            rewrite_dirty: Arc::new(AtomicBool::new(unrestored)),
             pending_wipes: Arc::new(Mutex::new(Vec::new())),
             rewrite_io: RewriteIo::DISK,
         }
@@ -1190,6 +1189,58 @@ mod tests {
     }
 
     #[test]
+    fn records_after_an_unrestored_recovery_rewrite_the_journal_instead_of_appending() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_oversized_journal(dir.path());
+        let torn = RewriteIo {
+            replace: refuse,
+            stage: rewrite::replace_atomically,
+            overwrite: torn_write,
+        };
+        drop(reopen_and_compact(dir.path(), torn));
+        let writable = std::fs::metadata(&path).unwrap().permissions();
+        let mut read_only = writable.clone();
+        read_only.set_readonly(true);
+        std::fs::set_permissions(&path, read_only).unwrap();
+        let recovering = EventJournal::open(dir.path(), true);
+        std::fs::set_permissions(&path, writable).unwrap();
+        assert_eq!(recovering.latest_cursor(), 2201);
+        assert_eq!(
+            recovering.record("changed", json!({ "after": "recovery" })),
+            2202
+        );
+        recovering.flush();
+        drop(recovering);
+        assert!(!rewrite::recovery_path(&path).exists());
+        let reopened = EventJournal::open(dir.path(), true);
+        assert_eq!(reopened.latest_cursor(), 2202);
+        assert_eq!(
+            reopened.since(2201, 10, None)["events"][0]["payload"]["after"],
+            json!("recovery")
+        );
+    }
+
+    #[test]
+    fn a_staged_copy_that_cannot_be_read_or_retired_forces_a_full_rewrite() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(JOURNAL_FILE);
+        std::fs::write(&path, "{\"seq\":1}\n").unwrap();
+        let blocked = rewrite::recovery_path(&path);
+        std::fs::create_dir_all(blocked.join("held")).unwrap();
+        assert_eq!(
+            rewrite::recovered(&path, MAX_JOURNAL_FILE_BYTES),
+            (path.clone(), true)
+        );
+        assert!(!RewriteIo::DISK.write(&path, b"{\"seq\":2}\n"));
+        std::fs::remove_dir_all(&blocked).unwrap();
+        assert!(RewriteIo::DISK.write(&path, b"{\"seq\":3}\n"));
+        assert_eq!(
+            rewrite::recovered(&path, MAX_JOURNAL_FILE_BYTES),
+            (path.clone(), false)
+        );
+    }
+
+    #[test]
     fn every_rewrite_outcome_compacts_purges_or_stays_dirty_for_retry() {
         let compacted = "{\"seq\":9}\n";
         type Write = fn(&Path, &[u8]) -> std::io::Result<()>;
@@ -1239,7 +1290,7 @@ mod tests {
             let staged = rewrite::recovery_path(&path).exists();
             assert_eq!(staged, fell_back && !overwrite_ok && !for_purge, "{case:?}");
             let recovered = rewrite::recovered(&path, MAX_JOURNAL_FILE_BYTES);
-            assert_eq!(recovered, path, "{case:?}");
+            assert_eq!(recovered, (path.clone(), false), "{case:?}");
             assert!(!rewrite::recovery_path(&path).exists(), "{case:?}");
             let on_disk = std::fs::read_to_string(&path).ok();
             if replace == "replaced" || (fell_back && overwrite_ok) {
