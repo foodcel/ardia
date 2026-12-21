@@ -356,9 +356,31 @@ pub fn local_dragged(window: &WindowId) -> Option<TabId> {
 }
 
 pub fn local_hidden_slot(window: &WindowId) -> Option<usize> {
+    with(|c| c.locals.get(window)?.from)
+}
+
+fn held_left(drag: &LocalDrag) -> f32 {
+    let wanted = drag.pointer.0 - drag.grab - drag.origin_x;
+    let first = drag.slots.first().map_or(0.0, |s| s.left);
+    let end = drag.slots.last().map_or(0.0, |s| s.left + s.width);
+    wanted.min(end - drag.drag_width).max(first)
+}
+
+pub fn held_offset(window: &WindowId, index: usize) -> Option<f32> {
     with(|c| {
         let drag = c.locals.get(window)?;
-        (!drag.lifted).then_some(drag.from).flatten()
+        if drag.lifted || drag.from != Some(index) {
+            return None;
+        }
+        Some(held_left(drag) - drag.slots.get(index)?.left)
+    })
+}
+
+pub fn held_in_strip(window: &WindowId) -> bool {
+    with(|c| {
+        c.locals
+            .get(window)
+            .is_some_and(|drag| !drag.lifted && drag.from.is_some())
     })
 }
 
@@ -374,8 +396,8 @@ pub fn take_local_drop(window: &WindowId, now: Instant) -> Option<LocalDrop> {
         if drag.lifted {
             return None;
         }
+        let ghost = held_left(&drag);
         let spot = drag.spot?;
-        let ghost = drag.pointer.0 - drag.grab - drag.origin_x;
         let offsets = drag
             .slots
             .iter()
@@ -581,6 +603,7 @@ fn update_local(
     let before_spot = drag.spot.clone();
     let before_gap = drag.gap;
     let before_lifted = drag.lifted;
+    let before_x = drag.pointer.0;
     drag.pointer = pointer;
     let lifted = pointer.1 > drag.strip_bottom + STRIP_LIFT_SLOP;
     drag.lifted = lifted;
@@ -742,8 +765,12 @@ fn update_local(
         aim_group_preview(&mut drag.group_preview, group_arm.as_ref(), now);
     }
 
-    let changed =
-        moved || before_spot != drag.spot || before_gap != drag.gap || before_lifted != drag.lifted;
+    let held_moved = !drag.lifted && drag.from.is_some() && before_x != pointer.0;
+    let changed = moved
+        || held_moved
+        || before_spot != drag.spot
+        || before_gap != drag.gap
+        || before_lifted != drag.lifted;
     (changed, hold)
 }
 
@@ -1175,7 +1202,8 @@ mod tests {
         let (w, now) = start_local("local-lift", tab_snapshot(&["a", "b", "c"], false));
         local_moved(&w, (290.0, 20.0), now);
         local_moved(&w, (290.0, below), ms(now, 16));
-        assert_eq!(local_hidden_slot(&w), None);
+        assert_eq!(local_hidden_slot(&w), Some(0));
+        assert!(!held_in_strip(&w) && held_offset(&w, 0).is_none());
         assert!(take_local_drop(&w, ms(now, 32)).is_none());
         forget_window(&w);
 
@@ -1195,6 +1223,26 @@ mod tests {
         local_moved(&w, (290.0, 20.0), now);
         assert!(!local_moving(&w, now));
         assert_eq!(slot_offset(&w, 1, now), -(100.0 + GAP));
+        forget_window(&w);
+    }
+
+    #[test]
+    fn held_tab_follows_the_pointer_inside_the_strip_and_lands_where_shown() {
+        let (w, now) = start_local("held-follow", tab_snapshot(&["a", "b", "c"], false));
+        assert!(held_in_strip(&w));
+        assert_eq!(held_offset(&w, 0), Some(0.0));
+        assert_eq!(held_offset(&w, 1), None);
+        assert!(local_moved(&w, (180.0, 20.0), now).0);
+        assert!(local_moved(&w, (181.0, 22.0), now).0);
+        assert_eq!(held_offset(&w, 0), Some(31.0));
+        local_moved(&w, (10.0, 20.0), now);
+        assert_eq!(held_offset(&w, 0), Some(0.0));
+        local_moved(&w, (900.0, 20.0), now);
+        let end = 2.0 * (100.0 + GAP);
+        assert_eq!(held_offset(&w, 0), Some(end));
+        take_local_drop(&w, now).expect("drop");
+        let landed = take_landed(&w).expect("landed");
+        assert_eq!(landed.offsets.get("a").copied(), Some(end));
         forget_window(&w);
     }
 

@@ -2818,7 +2818,8 @@ impl Render for DockGhost {
         window: &mut gpui::Window,
         _: &mut gpui::Context<Self>,
     ) -> impl IntoElement {
-        let hidden = crate::sidebar::dock_drag::ghost_hidden(&self.window);
+        let hidden = crate::sidebar::dock_drag::ghost_hidden(&self.window)
+            || crate::sidebar::strip_drag::held_in_strip(&self.window_id);
         if crate::sidebar::dock_drag::active(&self.window) {
             window.request_animation_frame();
         }
@@ -3988,13 +3989,23 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
             continue;
         };
         let key = top_key(e).unwrap_or_default();
-        let opacity = if local_hidden == Some(current_slot) {
+        let held = crate::sidebar::strip_drag::held_offset(&c.window.id, current_slot);
+        let opacity = if held.is_some() {
+            1.0
+        } else if local_hidden == Some(current_slot) {
             0.0
         } else {
             shown.get(&key).copied().unwrap_or(1.0)
         };
-        let offset = offsets.get(&key).copied().unwrap_or(0.0)
-            + crate::sidebar::strip_drag::slot_offset(&c.window.id, current_slot, now);
+        let offset = held.unwrap_or_else(|| {
+            offsets.get(&key).copied().unwrap_or(0.0)
+                + crate::sidebar::strip_drag::slot_offset(&c.window.id, current_slot, now)
+        });
+        let element = if held.is_some() {
+            gpui::deferred(element).with_priority(1).into_any_element()
+        } else {
+            element
+        };
         items.push(
             div()
                 .flex_none()
