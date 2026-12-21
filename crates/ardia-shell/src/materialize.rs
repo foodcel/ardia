@@ -307,17 +307,21 @@ impl Materializer<'_> {
         }
         if let Some(handler) = handlers.click {
             let sink = self.sink.clone();
-            element = element.on_click(move |event: &ClickEvent, _, _| {
-                let count = match event {
-                    ClickEvent::Mouse(mouse) => Some(mouse.down.click_count),
-                    _ => None,
-                };
-                sink.send(
-                    generation,
-                    handler,
-                    &mouse_payload(event.position(), event.modifiers(), count),
-                );
-            });
+            // A clickable element owns its press, as Ardia's own buttons do: a window-drag
+            // area behind it (the toolbar in top-tab windows) would start a native move.
+            element = element
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(move |event: &ClickEvent, _, _| {
+                    let count = match event {
+                        ClickEvent::Mouse(mouse) => Some(mouse.down.click_count),
+                        _ => None,
+                    };
+                    sink.send(
+                        generation,
+                        handler,
+                        &mouse_payload(event.position(), event.modifiers(), count),
+                    );
+                });
         }
         if let Some(handler) = handlers.hover {
             let sink = self.sink.clone();

@@ -43,6 +43,54 @@ fn fluent_class_view_updates_through_notify_after_a_real_click(app: &mut TestApp
     assert!(root_style.base.background.is_some());
 }
 
+struct DragArea {
+    shell: Entity<ShellView>,
+    presses: Arc<AtomicUsize>,
+}
+
+impl Render for DragArea {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let presses = Arc::clone(&self.presses);
+        div()
+            .size_full()
+            .on_mouse_down(gpui::MouseButton::Left, move |_, _, _| {
+                presses.fetch_add(1, Ordering::SeqCst);
+            })
+            .child(self.shell.clone())
+    }
+}
+
+#[gpui::test]
+fn a_click_on_a_plugin_button_never_reaches_a_window_drag_area_behind_it(app: &mut TestAppContext) {
+    let runtime = spawn(config(&[("counter.js", COUNTER)]));
+    let presses = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&presses);
+    let (root, cx) = app.add_window_view(move |_, cx| DragArea {
+        shell: cx.new(|cx| ShellView::manual(runtime, MountSpec::new("counter.js"), cx)),
+        presses: seen,
+    });
+    let mut cx = cx.clone();
+    let view = root.read_with(&cx, |root, _| root.shell.clone());
+    settle(&view, &mut cx);
+    click_center(&mut cx);
+    wait_for_text(&view, &mut cx, "count 1");
+    assert_eq!(
+        presses.load(Ordering::SeqCst),
+        0,
+        "the clickable element owns the press, so a drag area behind it never starts a window move"
+    );
+    cx.simulate_click(
+        gpui::point(gpui::px(40.0), gpui::px(20.0)),
+        gpui::Modifiers::none(),
+    );
+    assert_eq!(
+        presses.load(Ordering::SeqCst),
+        1,
+        "a press on plain plugin content still reaches the area behind it"
+    );
+    assert_eq!(view_texts(&view, &mut cx), vec!["count 1"]);
+}
+
 const APP_TSX: &str = r#"
 import { Button } from "./components/button";
 import type { ViewContext } from "ardia/ui";
