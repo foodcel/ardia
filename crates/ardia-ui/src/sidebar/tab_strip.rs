@@ -4731,7 +4731,7 @@ pub fn stack_row(c: &Chrome, rect: Rect) -> Option<AnyElement> {
                     .absolute()
                     .top_0()
                     .left_0()
-                    .w(px(viewport + FLARE * 2.0))
+                    .w(px(viewport + if pinned { FLARE } else { FLARE * 2.0 }))
                     .h(px(rect.h))
                     .overflow_hidden()
                     .children(chips),
