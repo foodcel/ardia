@@ -14,6 +14,9 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+mod rewrite;
+use rewrite::RewriteIo;
+
 pub const JOURNAL_FILE: &str = "event-journal.jsonl";
 pub const MAX_JOURNAL_EVENTS: usize = 10_000;
 pub const MAX_JOURNAL_FILE_BYTES: u64 = 8 * 1024 * 1024;
@@ -150,34 +153,6 @@ enum DiskOp {
     Flush(mpsc::Sender<()>),
 }
 
-#[derive(Clone, Copy)]
-struct RewriteIo {
-    replace: fn(&Path, &[u8]) -> std::io::Result<()>,
-    overwrite: fn(&Path, &[u8]) -> std::io::Result<()>,
-}
-
-impl RewriteIo {
-    const DISK: Self = Self {
-        replace: replace_atomically,
-        overwrite: overwrite_in_place,
-    };
-}
-
-fn replace_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    ardia_fs::durable::replace(path, bytes, ardia_fs::durable::Options::PLAIN.private())
-}
-
-fn overwrite_in_place(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .open(path)?;
-    set_private_file(path);
-    file.write_all(bytes)?;
-    file.sync_all()
-}
-
 struct Inner {
     path: Option<PathBuf>,
     disk_bytes: u64,
@@ -295,13 +270,8 @@ impl EventJournal {
             let _ = tx.send(op);
         } else {
             let mut writer = DiskWriter::default();
-            run_disk_op(
-                op,
-                &self.rewrite_dirty,
-                &self.pending_wipes,
-                &mut writer,
-                self.rewrite_io,
-            );
+            let (dirty, wipes) = (&self.rewrite_dirty, &self.pending_wipes);
+            run_disk_op(op, dirty, wipes, &mut writer, self.rewrite_io);
         }
     }
 
@@ -1171,7 +1141,7 @@ mod tests {
             dir.path(),
             RewriteIo {
                 replace: refuse,
-                overwrite: overwrite_in_place,
+                overwrite: rewrite::overwrite_in_place,
             },
         );
         assert!(!journal.rewrite_dirty.load(Ordering::Acquire));
@@ -1196,12 +1166,12 @@ mod tests {
                     let dirty = AtomicBool::new(!for_purge);
                     let rewrite_io = RewriteIo {
                         replace: if replace_ok {
-                            replace_atomically
+                            rewrite::replace_atomically
                         } else {
                             refuse
                         },
                         overwrite: if overwrite_ok {
-                            overwrite_in_place
+                            rewrite::overwrite_in_place
                         } else {
                             refuse
                         },
