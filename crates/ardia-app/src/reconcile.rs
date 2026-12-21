@@ -1016,6 +1016,8 @@ impl AppCoordinator {
         engine: &dyn BrowserEngine,
     ) {
         let now = self.clock_now();
+        #[cfg(windows)]
+        let typing_page = crate::page_keys::typing_page();
         let (frames, mut placed, holes) = {
             let bridge = self.bridge.lock();
             (
@@ -1077,7 +1079,13 @@ impl AppCoordinator {
                 holes: tab_holes.clone(),
             };
             match placement.try_update(Some(target), now, |frame| {
-                engine.set_tab_slot(engine_window, tab, frame, &tab_holes)
+                engine.set_tab_slot(engine_window, tab, frame, &tab_holes)?;
+                // Windows drops a page window's shape the first time it shows, so cut it again.
+                if !was_visible && !tab_holes.is_empty() && self.backend() == EngineBackend::Windows
+                {
+                    engine.set_tab_slot(engine_window, tab, frame, &tab_holes)?;
+                }
+                Ok(())
             }) {
                 Some(Ok(())) => {
                     if !was_visible {
@@ -1100,6 +1108,15 @@ impl AppCoordinator {
             } else {
                 placed.insert(tab, placement);
             }
+        }
+        // Hiding the page being typed into (a closed dock panel) hands the keyboard to the main page.
+        #[cfg(windows)]
+        if typing_page.is_some_and(crate::page_keys::is_hidden)
+            && let Some(main) = self.latest_active_tab(window)
+            && let Some((_, main)) = live.iter().find(|(tab, _)| *tab == main)
+            && placed.get(main).is_some_and(SlotPlacement::is_visible)
+        {
+            let _ = engine.focus(*main);
         }
         let next_retry = placed.values().filter_map(SlotPlacement::retry_at).min();
         let mut bridge = self.bridge.lock();
@@ -5144,6 +5161,8 @@ mod tests {
         speaks_v2: AtomicBool,
         sink: Mutex<Option<Sink>>,
         questions: Mutex<Option<ardia_engine::desktop::Questions>>,
+        #[cfg(windows)]
+        hides: Mutex<Option<isize>>,
     }
 
     struct SharedTransport(Arc<SlotTransport>);
@@ -5161,6 +5180,14 @@ mod tests {
         fn host_call(&self, verb: &str, args: &Value, window: u64, done: Done) {
             self.0.calls.lock().push((verb.to_owned(), args.clone()));
             self.0.call_windows.lock().push(window);
+            #[cfg(windows)]
+            if verb == "tab.show"
+                && args["visible"] == json!(false)
+                && let Some(page) = self.0.hides.lock().take()
+            {
+                use windows_sys::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindow};
+                unsafe { ShowWindow(page as windows_sys::Win32::Foundation::HWND, SW_HIDE) };
+            }
             if verb == "tab.create" && self.0.hold_creates {
                 self.0.held_creates.lock().push(done);
                 return;
@@ -5229,6 +5256,8 @@ mod tests {
                 speaks_v2: AtomicBool::new(false),
                 sink: Mutex::new(None),
                 questions: Mutex::new(None),
+                #[cfg(windows)]
+                hides: Mutex::new(None),
             });
             #[allow(clippy::arc_with_non_send_sync)]
             let engine: Arc<dyn BrowserEngine> =
@@ -7492,6 +7521,94 @@ mod tests {
             "a regular page's tab joins Little Ardia, never an Incognito window"
         );
         assert_eq!(h.app.window_for_new_tab_offer(&only_little), None);
+    }
+
+    #[test]
+    fn a_page_shown_with_a_hole_on_windows_gets_it_again_after_the_show() {
+        let bar = PageHole::new(Rect::new(240.0, 45.0, 48.0, 560.0), 0.0);
+        let h = SlotApp::build(EngineBackend::Windows, false);
+        h.slots(vec![bar]);
+        let shows = h.show_calls();
+        assert_eq!(shows.len(), 2, "the first show drops the page's shape");
+        assert_eq!(shows[0], shows[1]);
+        assert_eq!(shows[1]["holes"], json!([[240.0, 45.0, 48.0, 560.0, 0.0]]));
+        h.slots(vec![bar]);
+        h.app.reconcile();
+        h.pump_all();
+        assert_eq!(
+            h.show_calls().len(),
+            2,
+            "a page already shown isn't sent again"
+        );
+        h.slots_at(None, Vec::new());
+        h.slots(vec![bar]);
+        assert_eq!(
+            h.show_calls().len(),
+            5,
+            "one hide, then a show and its repeat"
+        );
+
+        let h = SlotApp::build(EngineBackend::Linux, false);
+        h.slots(vec![bar]);
+        assert_eq!(h.show_calls().len(), 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn hiding_the_dock_page_being_typed_into_focuses_the_main_page() {
+        use crate::page_keys::tests::{hosted, type_in};
+        for in_front in [true, false] {
+            let h = SlotApp::build(EngineBackend::Windows, false);
+            let side = h
+                .app
+                .dispatch_action(Action::NewTab {
+                    window: h.window.clone(),
+                    tab: ardia_state::actions::NewTab {
+                        url: Some("https://slot-reconcile.test/side".into()),
+                        background: true,
+                        ..Default::default()
+                    },
+                })
+                .unwrap()
+                .tab
+                .unwrap();
+            let side_frame = Rect::new(960.0, 45.0, 300.0, 560.0);
+            h.app
+                .set_mounted_viewports(h.window.clone(), vec![side.clone()]);
+            h.app.page_slots(
+                h.window.clone(),
+                vec![(h.tab.clone(), h.frame), (side, side_frame)],
+                Vec::new(),
+            );
+            h.pump_all();
+            let main = h
+                .show_calls()
+                .iter()
+                .find(|args| args["width"] == json!(700.0))
+                .expect("the main page is shown")["key"]
+                .clone();
+            let focused = || {
+                h.calls_of("tab.call")
+                    .iter()
+                    .filter(|args| args["method"] == json!("focus"))
+                    .map(|args| args["key"].clone())
+                    .collect::<Vec<_>>()
+            };
+            let before = focused().len();
+            let panel = hosted();
+            type_in(&panel, in_front);
+            *h.transport.hides.lock() = Some(panel.page_window as isize);
+            h.app.set_mounted_viewports(h.window.clone(), Vec::new());
+            h.app
+                .page_slots(h.window.clone(), vec![(h.tab.clone(), h.frame)], Vec::new());
+            h.pump_all();
+            assert!(h.transport.hides.lock().is_none(), "the panel was hidden");
+            assert_eq!(
+                focused()[before..].to_vec(),
+                if in_front { vec![main] } else { Vec::new() },
+                "in front: {in_front}"
+            );
+        }
     }
 
     #[test]

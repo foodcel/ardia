@@ -8,10 +8,11 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     ToUnicodeEx, VK_CONTROL, VK_ESCAPE, VK_LCONTROL, VK_LWIN, VK_MENU, VK_RMENU, VK_RWIN, VK_SHIFT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GA_ROOT, GW_OWNER, GetAncestor, GetClassNameW, GetWindow, HC_ACTION, HHOOK,
-    IsWindow, IsWindowVisible, MSG, PM_REMOVE, PostMessageW, RegisterWindowMessageW, SendMessageW,
-    SetWindowsHookExW, UnhookWindowsHookEx, WH_GETMESSAGE, WM_CHAR, WM_DEADCHAR, WM_KEYDOWN,
-    WM_KEYUP, WM_SYSCHAR, WM_SYSDEADCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    CallNextHookEx, GA_ROOT, GW_OWNER, GetAncestor, GetClassNameW, GetForegroundWindow, GetWindow,
+    HC_ACTION, HHOOK, IsWindow, IsWindowVisible, MSG, PM_REMOVE, PostMessageW,
+    RegisterWindowMessageW, SendMessageW, SetWindowsHookExW, UnhookWindowsHookEx, WH_GETMESSAGE,
+    WM_CHAR, WM_DEADCHAR, WM_KEYDOWN, WM_KEYUP, WM_SYSCHAR, WM_SYSDEADCHAR, WM_SYSKEYDOWN,
+    WM_SYSKEYUP,
 };
 
 const PAGE_CLASS: &str = "Chrome_RenderWidgetHostHWND";
@@ -173,6 +174,7 @@ thread_local! {
 struct Keyboard {
     give: fn(HWND),
     holder: fn() -> HWND,
+    front: fn() -> HWND,
 }
 
 impl Keyboard {
@@ -181,6 +183,7 @@ impl Keyboard {
             SetFocus(window);
         },
         holder: || unsafe { GetFocus() },
+        front: || unsafe { GetForegroundWindow() },
     };
 
     fn moves_to(self, window: HWND) -> bool {
@@ -260,6 +263,19 @@ pub(crate) fn take_keyboard_from_page(window: AnyWindowHandle) {
     if matches {
         (keyboard.give)(owner as HWND);
     }
+}
+
+/// The page window being typed into, only while it is the window in front.
+pub(crate) fn typing_page() -> Option<isize> {
+    let keyboard = KEYBOARD.get();
+    let holder = (keyboard.holder)();
+    hosted_page_owner(holder)?;
+    let page = unsafe { GetAncestor(holder, GA_ROOT) };
+    (page == (keyboard.front)()).then_some(page as isize)
+}
+
+pub(crate) fn is_hidden(page: isize) -> bool {
+    unsafe { IsWindowVisible(page as HWND) == 0 }
 }
 
 fn class_of(window: HWND) -> String {
@@ -491,7 +507,7 @@ unsafe extern "system" fn message_hook(code: i32, wparam: WPARAM, lparam: LPARAM
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use gpui::{Context, InteractiveElement, IntoElement, Render, Window};
     use windows_sys::Win32::Foundation::POINT;
@@ -565,13 +581,13 @@ mod tests {
         }
     }
 
-    struct Hosted {
+    pub(crate) struct Hosted {
         owner: HWND,
-        page_window: HWND,
+        pub(crate) page_window: HWND,
         page: HWND,
     }
 
-    fn hosted() -> Hosted {
+    pub(crate) fn hosted() -> Hosted {
         let owner = window(&wide("STATIC"), WS_OVERLAPPEDWINDOW, std::ptr::null_mut());
         let page_window = window(&class("Chrome_WidgetWin_1"), WS_POPUP, std::ptr::null_mut());
         unsafe { SetWindowLongPtrW(page_window, GWLP_HWNDPARENT, owner as isize) };
@@ -686,6 +702,18 @@ mod tests {
         static FAKE_FOCUS: Cell<isize> = const { Cell::new(0) };
         static DEVTOOLS_FOCUSED: Cell<bool> = const { Cell::new(false) };
         static FOCUS_STICKS: Cell<bool> = const { Cell::new(true) };
+        static FAKE_FRONT: Cell<isize> = const { Cell::new(0) };
+    }
+
+    pub(crate) fn type_in(hosted: &Hosted, in_front: bool) {
+        unsafe { ShowWindow(hosted.page_window, SW_SHOWNOACTIVATE) };
+        keyboard_moves(true);
+        FAKE_FOCUS.set(hosted.page as isize);
+        FAKE_FRONT.set(if in_front {
+            hosted.page_window as isize
+        } else {
+            0
+        });
     }
 
     fn keyboard_moves(moves: bool) {
@@ -697,6 +725,7 @@ mod tests {
                 }
             },
             holder: || FAKE_FOCUS.get() as HWND,
+            front: || FAKE_FRONT.get() as HWND,
         });
     }
 
