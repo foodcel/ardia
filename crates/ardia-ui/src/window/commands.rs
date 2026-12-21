@@ -527,8 +527,36 @@ impl BrowserWindowView {
         let frame = source
             .frame
             .map(|frame| torn_off_frame(frame, at, crate::scale::current()));
+        let first = tabs[0].clone();
         self.host.dispatch(Action::TearOffTabs { tabs, frame });
         self.on_store(ardia_state::Topics::ALL, window, cx);
+        let torn = self
+            .host
+            .store()
+            .snapshot()
+            .tab(first.as_str())
+            .map(|tab| tab.window_id.clone())
+            .filter(|torn| *torn != self.window_id);
+        if let Some(torn) = torn {
+            cx.spawn(async move |_, cx| {
+                for _ in 0..20 {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(50))
+                        .await;
+                    let shown = cx.update(|cx| {
+                        crate::window::WindowRegistry::get(&torn, cx).is_some_and(|handle| {
+                            handle
+                                .update(cx, |_, window, _| window.activate_window())
+                                .is_ok()
+                        })
+                    });
+                    if shown {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
     }
 
     fn use_selection_for_find(&mut self, tab: TabId, window: &mut Window, cx: &mut Context<Self>) {
@@ -1746,10 +1774,14 @@ pub fn torn_off_frame(
 ) -> ardia_state::model::Frame {
     let scale = f64::from(scale);
     let x = from.x + f64::from(at.0) * scale;
-    let y = from.y + from.height - f64::from(at.1) * scale;
+    let y = if cfg!(target_os = "macos") {
+        from.y - f64::from(at.1) * scale + TORN_OFF_GRAB.1 * scale
+    } else {
+        from.y + f64::from(at.1) * scale - TORN_OFF_GRAB.1 * scale
+    };
     ardia_state::model::Frame::new(
         (x - TORN_OFF_GRAB.0 * scale).round(),
-        (y - from.height + TORN_OFF_GRAB.1 * scale).round(),
+        y.round(),
         from.width,
         from.height,
     )
@@ -1762,19 +1794,20 @@ mod torn_off_tests {
 
     #[test]
     fn a_tab_dropped_outside_opens_a_window_whose_grab_offsets_are_root_points_at_the_scale() {
+        let down = if cfg!(target_os = "macos") { -1.0 } else { 1.0 };
         let from = Frame::new(5000.0, 0.0, 1000.0, 800.0);
         assert_eq!(
             torn_off_frame(from, (700.0, 100.0), 1.5),
             Frame::new(
                 5000.0 + 1050.0 - 135.0,
-                800.0 - 150.0 - 800.0 + 105.0,
+                down * (150.0 - 105.0),
                 1000.0,
                 800.0
             )
         );
         assert_eq!(
             torn_off_frame(Frame::new(100.0, 200.0, 1000.0, 800.0), (40.0, 60.0), 1.0),
-            Frame::new(50.0, 210.0, 1000.0, 800.0)
+            Frame::new(50.0, 200.0 + down * (60.0 - 70.0), 1000.0, 800.0)
         );
     }
 }

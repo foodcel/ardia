@@ -2937,7 +2937,13 @@ impl Render for DockGhost {
         if crate::sidebar::dock_drag::active(&self.window) {
             window.request_animation_frame();
         }
-        div().when(!hidden, |this| this.children(self.inner.clone()))
+        div().when(!hidden, |this| {
+            this.relative()
+                .children(self.inner.clone())
+                .child(crate::content::web_slot::page_hole(
+                    ardia_theme::tokens::radius::chrome(),
+                ))
+        })
     }
 }
 
