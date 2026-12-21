@@ -32,12 +32,18 @@ impl Serialize for Session<'_> {
         let persisted = &state.persisted;
         let tables = persisted.row_tables;
         let closed = &state.closed;
-        let windows = state
+        let held = persisted.held.as_deref();
+        let held_windows = held.into_iter().flat_map(|h| h.saved_windows());
+        let live_windows = state
             .window_order
             .iter()
             .filter_map(|id| state.windows.get(id))
             .filter(|w| w.kind.is_saved());
-        let saved: HashSet<_> = windows.clone().map(|w| &w.id).collect();
+        let saved: HashSet<_> = live_windows.clone().map(|w| &w.id).collect();
+        let windows = held_windows.chain(live_windows.map(|w| &**w));
+        let held_tabs = held.into_iter().flat_map(|h| h.tabs.values());
+        let held_groups = held.into_iter().flat_map(|h| h.groups.values());
+        let held_splits = held.into_iter().flat_map(|h| h.splits.values());
         let mut out = serializer.serialize_map(None)?;
         macro_rules! fields {
             ($($name:literal => $value:expr),+ $(,)?) => {{
@@ -57,11 +63,11 @@ impl Serialize for Session<'_> {
             "settingsMeta" => state.settings_meta,
             "windows" => Table(windows.clone().map(|w| (&w.id, w)), tables),
             "windowOrder" => Sequence(windows.map(|w| &w.id)),
-            "focusedWindowId" => state.focus_order.iter().find(|id| saved.contains(id)),
+            "focusedWindowId" => state.focus_order.iter().find(|id| saved.contains(id)).or_else(|| held.and_then(|h| h.focused_window_id.as_ref())),
             "lastProfileId" => state.last_profile_id,
-            "tabs" => Table(state.tabs.values().filter(|t| saved.contains(&t.window_id) && !t.profile_id.is_incognito() && !t.live.peek).map(|t| (&t.id, t.saved())), tables),
-            "groups" => Table(state.groups.values().filter(|g| saved.contains(&g.window_id)).map(|g| (&g.id, g)), tables),
-            "splits" => Table(state.splits.values().filter(|v| saved.contains(&v.window_id)).map(|v| (&v.id, v)), tables),
+            "tabs" => Table(held_tabs.chain(state.tabs.values().filter(|t| saved.contains(&t.window_id)).map(|t| &**t)).filter(|t| !t.profile_id.is_incognito() && !t.live.peek).map(|t| (&t.id, t.saved())), tables),
+            "groups" => Table(held_groups.chain(state.groups.values().filter(|g| saved.contains(&g.window_id)).map(|g| &**g)).map(|g| (&g.id, g)), tables),
+            "splits" => Table(held_splits.chain(state.splits.values().filter(|v| saved.contains(&v.window_id)).map(|v| &**v)).map(|v| (&v.id, v)), tables),
             "closedTabs" => Sequence(closed.tabs.iter().filter(|c| !c.tab.profile_id.is_incognito())),
             "closedWindows" => Sequence(closed.windows.iter().filter(|c| c.tabs.iter().all(|t| !t.snapshot.profile_id.is_incognito()))),
             "parkedPins" => Table(persisted.parked_pins.iter().filter(|(id, _)| !id.is_incognito()), true),

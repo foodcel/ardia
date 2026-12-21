@@ -2161,6 +2161,7 @@ fn seeded_browser(cx: &mut Cx, dir: &Path) -> Browser {
         restore_session: Some(true),
         restore_tabs_unloaded: Some(false),
         retired_defaults_wait_for_sync: false,
+        hold_saved_windows: false,
     };
     let (state, _, _) = ardia_state::store::load_state(&ardia_state::DataDir::new(dir), opts, 0);
     let window = state

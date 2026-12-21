@@ -336,3 +336,52 @@ fn an_empty_tab_folded_in_a_group_is_left_there_and_a_fresh_one_shows() {
     let again = restart(&launched);
     assert_eq!(again.active(&window), shown);
 }
+
+fn saved_from(state: &BrowserState, now: i64) -> BrowserState {
+    let (_dir, data) = data_dir_with(&[(SESSION, state.session_json().as_bytes())]);
+    let (restored, report, _) = load_state(&data, LoadOptions::default(), now);
+    assert_eq!(report.source, SessionSource::Primary);
+    check_invariants(&restored);
+    restored
+}
+
+#[test]
+fn a_held_launch_shows_no_saved_window_and_saves_every_one_back() {
+    let (mut world, window, tabs) = browsing();
+    let second = world.open();
+    let other = world.open_tab(&second, "https://other.test/");
+    let text = serde_json::to_vec(&world.state.to_session_value()).expect("a session document");
+    let (_dir, data) = data_dir_with(&[(SESSION, &text)]);
+    let held = LoadOptions {
+        hold_saved_windows: true,
+        ..LoadOptions::default()
+    };
+    let (state, report, _) = load_state(&data, held, world.now + 60_000);
+    assert_eq!(report.source, SessionSource::Primary);
+    check_invariants(&state);
+    assert!(
+        state.windows.is_empty(),
+        "a held launch shows no saved window"
+    );
+    assert!(state.tabs.is_empty());
+
+    let restored = saved_from(&state, world.now + 120_000);
+    assert_eq!(*restored.window_order, vec![window.clone(), second.clone()]);
+    for tab in tabs.iter().chain([&other]) {
+        assert_eq!(restored.tabs[tab].url, world.state.tabs[tab].url);
+        assert_eq!(
+            restored.tabs[tab].window_id,
+            world.state.tabs[tab].window_id
+        );
+    }
+
+    let mut during = World::from_state(state);
+    during.ids = ardia_state::ids::IdGen::with_launch("held-launch");
+    during.now = world.now + 90_000;
+    let opened = during.open();
+    let fresh = during.open_tab(&opened, "https://fresh.test/");
+    let restored = saved_from(&during.state, world.now + 120_000);
+    assert_eq!(*restored.window_order, vec![window, second, opened]);
+    assert_eq!(restored.tabs[&fresh].url, "https://fresh.test/");
+    assert_eq!(restored.tabs[&other].url, "https://other.test/");
+}

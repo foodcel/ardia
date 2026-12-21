@@ -1248,6 +1248,69 @@ mod tests {
     }
 
     #[test]
+    fn a_cold_private_launch_shows_only_its_private_window_and_keeps_the_session_saved() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let dir = tempfile::tempdir().unwrap();
+        let data = ardia_state::DataDir::new(dir.path());
+        let flushed = std::time::Duration::from_secs(5);
+        {
+            let (store, _) =
+                ardia_state::BrowserStore::open(data.clone(), Default::default()).unwrap();
+            store
+                .dispatch(ardia_state::actions::Action::OpenWindow {
+                    kind: WindowKind::Main,
+                    profile: None,
+                    url: Some("https://saved.test/".into()),
+                    frame: None,
+                })
+                .unwrap();
+            assert!(store.flush(flushed));
+        }
+        let held = ardia_state::persistence::session::LoadOptions {
+            hold_saved_windows: true,
+            ..Default::default()
+        };
+        let (store, _) = ardia_state::BrowserStore::open(data.clone(), held).unwrap();
+        let engine: Arc<dyn BrowserEngine> = Arc::new(MockBrowserEngine::started());
+        let app = AppCoordinator::new(
+            Arc::new(store),
+            engine,
+            CoordinatorConfig {
+                private_launch: true,
+                ..CoordinatorConfig::default()
+            },
+        );
+        app.take_launch(&["--incognito".to_owned()], Vec::new());
+        app.start();
+        settle(&app);
+        assert_eq!(windows(&app, WindowKind::Main), Vec::new());
+        assert_eq!(windows(&app, WindowKind::Incognito).len(), 1);
+        assert!(app.store().flush(flushed));
+        let (saved, _, _) =
+            ardia_state::store::load_state(&data, Default::default(), ardia_state::store::now_ms());
+        let saved_urls: Vec<&str> = saved
+            .windows
+            .values()
+            .filter(|window| window.kind == WindowKind::Main)
+            .flat_map(|window| window.tab_ids.iter())
+            .map(|tab| saved.tabs[tab].url.as_str())
+            .collect();
+        assert_eq!(saved_urls, ["https://saved.test/"]);
+    }
+
+    #[test]
+    fn a_private_launch_handed_to_a_running_ardia_leaves_its_windows_alone() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let app = app(links_first());
+        let main_before = windows(&app, WindowKind::Main);
+        assert!(!main_before.is_empty());
+        app.open_relaunch_window(true, &[], ardia_engine::LinkActivation::Normal);
+        settle(&app);
+        assert_eq!(windows(&app, WindowKind::Main), main_before);
+        assert_eq!(windows(&app, WindowKind::Incognito).len(), 1);
+    }
+
+    #[test]
     fn a_private_launch_without_links_opens_a_private_window() {
         let _scope = crate::control_scope::ControlScope::isolated();
         let app = app(links_first());

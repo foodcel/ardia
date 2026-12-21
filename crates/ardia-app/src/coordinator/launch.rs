@@ -142,7 +142,7 @@ impl AppCoordinator {
         self.install_page_swipes();
         let state = self.store.snapshot();
         let has_browser = state.windows.values().any(|w| w.kind.has_tabs());
-        if !has_browser {
+        if !has_browser && !self.config.private_launch {
             self.open_last_window_or_new(crate::last_window::LastWindowSource::Launch);
         }
         self.effect(ShellEffect::InstallMenu);

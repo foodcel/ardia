@@ -32,7 +32,10 @@ pub use shutdown::*;
 use std::{ffi::OsString, sync::Arc};
 
 use ardia_engine::{BrowserEngine, MockBrowserEngine};
-use ardia_state::persistence::{documents, session::SessionSource};
+use ardia_state::persistence::{
+    documents,
+    session::{LoadOptions, SessionSource},
+};
 use ardia_state::{BrowserStore, DataDir};
 
 use crate::cli::{self, CliOutcome, LaunchConfig};
@@ -136,6 +139,11 @@ impl OwnerWrites {
     }
 }
 
+pub(crate) fn opens_only_a_private_window(config: &LaunchConfig) -> bool {
+    crate::launch_open::launch_window_switch(&config.switches)
+        == Some(crate::launch_open::LaunchWindow::Private)
+}
+
 pub fn open_store(config: &LaunchConfig) -> anyhow::Result<(Arc<BrowserStore>, bool, OwnerWrites)> {
     crate::private_folder::ensure(&config.data_dir)?;
     let dir = DataDir::new(&config.data_dir);
@@ -145,7 +153,10 @@ pub fn open_store(config: &LaunchConfig) -> anyhow::Result<(Arc<BrowserStore>, b
         let config_dir = crate::plugins::folders::config_dir_for(&config.data_dir, config.scratch);
         BrowserStore::open(
             dir,
-            crate::config_settings::launch_load_options(&config_dir),
+            LoadOptions {
+                hold_saved_windows: opens_only_a_private_window(config),
+                ..crate::config_settings::launch_load_options(&config_dir)
+            },
         )?
     };
     if let SessionSource::Backup { age_days, .. } = &report.source {
@@ -403,6 +414,7 @@ pub fn hosted_coordinator(
             force_release_notes: config.overrides.force_release_notes,
             safe_mode: config.startup.safe_mode,
             relaunch_flags: crate::relaunch::RelaunchFlags::from_launch(config),
+            private_launch: opens_only_a_private_window(config),
             ..CoordinatorConfig::default()
         },
     );
@@ -488,6 +500,7 @@ fn run_standalone(
             force_release_notes: config.overrides.force_release_notes,
             safe_mode: config.startup.safe_mode,
             relaunch_flags: crate::relaunch::RelaunchFlags::from_launch(&config),
+            private_launch: opens_only_a_private_window(&config),
             ..CoordinatorConfig::default()
         },
     );

@@ -59,6 +59,7 @@ pub struct Persisted {
     pub top_apps_merged: String,
     pub extra: Fields,
     pub row_tables: bool,
+    pub held: Option<Arc<crate::persistence::session::HeldSession>>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -461,6 +462,7 @@ impl BrowserState {
             top_apps_merged: data.top_apps_merged,
             extra: data.extra,
             row_tables: data.row_tables,
+            held: data.held.map(Arc::new),
         };
         let state = BrowserState {
             last_profile_id: data.last_profile_id.filter(|p| profiles.contains_key(p)),
