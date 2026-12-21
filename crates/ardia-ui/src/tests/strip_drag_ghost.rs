@@ -24,7 +24,8 @@ fn lifted_fill(cx: &mut TestAppContext, appearance: &str) -> (gpui::Hsla, gpui::
         for step in 1..=8 {
             window.dispatch_event(
                 gpui::MouseMoveEvent {
-                    position: start + gpui::point(gpui::px(6. * step as f32), gpui::px(0.)),
+                    position: start
+                        + gpui::point(gpui::px(6. * step as f32), gpui::px(12. * step as f32)),
                     pressed_button: Some(MouseButton::Left),
                     modifiers: Modifiers::none(),
                 }
