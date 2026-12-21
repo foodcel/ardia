@@ -188,7 +188,7 @@ impl EventJournal {
         let mut next_seq = 1u64;
         let mut disk_bytes = 0u64;
         if let Some(path) = path.as_ref()
-            && let Ok(file) = std::fs::File::open(path)
+            && let Ok(file) = std::fs::File::open(rewrite::recovered(path, MAX_JOURNAL_FILE_BYTES))
         {
             disk_bytes = file.metadata().map(|meta| meta.len()).unwrap_or(0);
             let mut reader = BufReader::new(file);
@@ -840,6 +840,7 @@ fn run_disk_op(
                 rewrite_dirty.store(true, Ordering::Release);
                 if for_purge {
                     let _ = std::fs::remove_file(&path);
+                    let _ = std::fs::remove_file(rewrite::recovery_path(&path));
                 }
             }
         }
@@ -1117,6 +1118,11 @@ mod tests {
         Err(std::io::ErrorKind::StorageFull.into())
     }
 
+    fn torn_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+        std::fs::write(path, &bytes[..bytes.len() / 2])?;
+        Err(std::io::Error::other("the process died mid-write"))
+    }
+
     fn reopen_and_compact(dir: &Path, rewrite_io: RewriteIo) -> EventJournal {
         let mut reopened = EventJournal::open(dir, true);
         reopened.rewrite_io = rewrite_io;
@@ -1144,17 +1150,43 @@ mod tests {
             dir.path(),
             RewriteIo {
                 replace: refuse,
+                stage: rewrite::replace_atomically,
                 overwrite: rewrite::overwrite_in_place,
             },
         );
         assert!(!journal.rewrite_dirty.load(Ordering::Acquire));
         assert!(std::fs::metadata(&path).unwrap().len() <= MAX_JOURNAL_FILE_BYTES);
+        assert!(!rewrite::recovery_path(&path).exists());
         let reread = EventJournal::open(dir.path(), true);
         assert_eq!(reread.latest_cursor(), 2201);
         assert_eq!(
             reread.since(2199, 10, None)["events"][0]["seq"],
             json!(2200)
         );
+    }
+
+    #[test]
+    fn a_crash_during_the_in_place_fallback_reopens_with_every_committed_event() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_oversized_journal(dir.path());
+        let journal = reopen_and_compact(
+            dir.path(),
+            RewriteIo {
+                replace: refuse,
+                stage: rewrite::replace_atomically,
+                overwrite: torn_write,
+            },
+        );
+        assert!(journal.rewrite_dirty.load(Ordering::Acquire));
+        drop(journal);
+        let reopened = EventJournal::open(dir.path(), true);
+        assert_eq!(reopened.latest_cursor(), 2201);
+        assert_eq!(
+            reopened.since(2199, 10, None)["events"][0]["seq"],
+            json!(2200)
+        );
+        assert!(std::fs::metadata(&path).unwrap().len() <= MAX_JOURNAL_FILE_BYTES);
+        assert!(!rewrite::recovery_path(&path).exists());
     }
 
     #[test]
@@ -1166,45 +1198,62 @@ mod tests {
             ("refused", refuse),
             ("out of space", out_of_space),
         ];
-        for (replace, replace_io) in replaces {
-            for overwrite_ok in [true, false] {
-                for for_purge in [true, false] {
-                    let dir = tempfile::tempdir().unwrap();
-                    let path = dir.path().join(JOURNAL_FILE);
-                    std::fs::write(&path, "stale\n").unwrap();
-                    let dirty = AtomicBool::new(!for_purge);
-                    let rewrite_io = RewriteIo {
-                        replace: replace_io,
-                        overwrite: if overwrite_ok {
-                            rewrite::overwrite_in_place
-                        } else {
-                            refuse
-                        },
-                    };
-                    run_disk_op(
-                        DiskOp::Rewrite {
-                            path: path.clone(),
-                            lines: vec!["{\"seq\":9}".to_string()].into_iter(),
-                            for_purge,
-                        },
-                        &dirty,
-                        &Mutex::new(Vec::new()),
-                        &mut DiskWriter::default(),
-                        rewrite_io,
-                    );
-                    let case = (replace, overwrite_ok, for_purge);
-                    let on_disk = std::fs::read_to_string(&path).ok();
-                    if replace == "replaced" || (replace == "refused" && overwrite_ok) {
-                        assert_eq!(on_disk.as_deref(), Some(compacted), "{case:?}");
-                        assert!(!dirty.load(Ordering::Acquire), "{case:?}");
-                    } else if for_purge {
-                        assert_eq!(on_disk, None, "{case:?}");
-                        assert!(dirty.load(Ordering::Acquire), "{case:?}");
-                    } else {
-                        assert_eq!(on_disk.as_deref(), Some("stale\n"), "{case:?}");
-                        assert!(dirty.load(Ordering::Acquire), "{case:?}");
-                    }
-                }
+        let cases = replaces.into_iter().flat_map(|replace| {
+            [true, false].into_iter().flat_map(move |stage_ok| {
+                [true, false].into_iter().flat_map(move |overwrite_ok| {
+                    [true, false].map(|for_purge| (replace, stage_ok, overwrite_ok, for_purge))
+                })
+            })
+        });
+        for ((replace, replace_io), stage_ok, overwrite_ok, for_purge) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(JOURNAL_FILE);
+            std::fs::write(&path, "stale\n").unwrap();
+            let dirty = AtomicBool::new(!for_purge);
+            let rewrite_io = RewriteIo {
+                replace: replace_io,
+                stage: if stage_ok {
+                    rewrite::replace_atomically
+                } else {
+                    refuse
+                },
+                overwrite: if overwrite_ok {
+                    rewrite::overwrite_in_place
+                } else {
+                    torn_write
+                },
+            };
+            run_disk_op(
+                DiskOp::Rewrite {
+                    path: path.clone(),
+                    lines: vec!["{\"seq\":9}".to_string()].into_iter(),
+                    for_purge,
+                },
+                &dirty,
+                &Mutex::new(Vec::new()),
+                &mut DiskWriter::default(),
+                rewrite_io,
+            );
+            let case = (replace, stage_ok, overwrite_ok, for_purge);
+            let fell_back = replace == "refused" && stage_ok;
+            let staged = rewrite::recovery_path(&path).exists();
+            assert_eq!(staged, fell_back && !overwrite_ok && !for_purge, "{case:?}");
+            let recovered = rewrite::recovered(&path, MAX_JOURNAL_FILE_BYTES);
+            assert_eq!(recovered, path, "{case:?}");
+            assert!(!rewrite::recovery_path(&path).exists(), "{case:?}");
+            let on_disk = std::fs::read_to_string(&path).ok();
+            if replace == "replaced" || (fell_back && overwrite_ok) {
+                assert_eq!(on_disk.as_deref(), Some(compacted), "{case:?}");
+                assert!(!dirty.load(Ordering::Acquire), "{case:?}");
+            } else if for_purge {
+                assert_eq!(on_disk, None, "{case:?}");
+                assert!(dirty.load(Ordering::Acquire), "{case:?}");
+            } else if fell_back {
+                assert_eq!(on_disk.as_deref(), Some(compacted), "{case:?}");
+                assert!(dirty.load(Ordering::Acquire), "{case:?}");
+            } else {
+                assert_eq!(on_disk.as_deref(), Some("stale\n"), "{case:?}");
+                assert!(dirty.load(Ordering::Acquire), "{case:?}");
             }
         }
     }
