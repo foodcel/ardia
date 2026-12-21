@@ -596,14 +596,23 @@ impl CaptionInk {
             pressed: ink.pressed,
         }
     }
+
+    fn over(self, p: &Palette) -> Palette {
+        Palette {
+            icon: self.icon,
+            toolbar_hover: self.hover,
+            toolbar_pressed: self.pressed,
+            ..*p
+        }
+    }
 }
 
 pub fn corner_caption_ink(
     toolbar: &crate::content::toolbar::ToolbarInk,
-    on_plate: bool,
+    on_window: bool,
     p: &Palette,
 ) -> CaptionInk {
-    if on_plate {
+    if on_window {
         CaptionInk::of_palette(p)
     } else {
         CaptionInk::of_toolbar(toolbar)
@@ -1142,9 +1151,10 @@ pub fn corner_captions(
     }
     let ink = corner_caption_ink(
         &crate::content::toolbar::corner_ink(c),
-        plate.is_some(),
+        plate.is_some() || corner_in_strip(c.layout),
         c.p,
     );
+    let menu_palette = ink.over(c.p);
     let m = corner_metrics();
     let left = first[0] - m.button / 2.0;
     let top = first[1] - m.height / 2.0;
@@ -1167,8 +1177,16 @@ pub fn corner_captions(
         .children(shown.into_iter().enumerate().map(|(index, control)| {
             let center = [m.button / 2.0 + index as f32 * m.pitch, m.height / 2.0];
             if control == Control::Menu {
-                menu_element(c.emit, c.p, menu_look, center, [left, top], window, cx)
-                    .into_any_element()
+                menu_element(
+                    c.emit,
+                    &menu_palette,
+                    menu_look,
+                    center,
+                    [left, top],
+                    window,
+                    cx,
+                )
+                .into_any_element()
             } else {
                 inked_caption_button(control, center, ink, m, closes_the_browser_window(c))
             }
@@ -2787,6 +2805,95 @@ mod tests {
                 layout.width
             );
         }
+    }
+
+    #[test]
+    fn a_side_panel_wider_than_the_window_keeps_all_four_corner_buttons_on_screen() {
+        let _windows = Pinned::on(Platform::Windows);
+        use ardia_state::model::EffectiveLayout;
+        let mut layout = hidden_layout(EffectiveLayout::TopStrip, 0.0, 0.0, false);
+        layout.reserve_side_panel_room(layout.width);
+        let count = corner_controls_in(&layout, Platform::Windows, false, WindowFrame::OWN).len();
+        assert_eq!(count, MOST_CONTROLS);
+        let corner = layout.caption_corner.expect("a corner");
+        let left = corner_first(corner, count)[0] - BUTTON / 2.0;
+        assert!(left >= 0.0, "the menu starts on screen: {left}");
+    }
+
+    #[gpui::test]
+    fn the_corner_buttons_share_the_ink_of_the_bar_they_sit_on(cx: &mut gpui::TestAppContext) {
+        crate::sidebar::motion_clock::step_by_hand();
+        let _pin = Pinned::on(Platform::Windows);
+        let browser = crate::tests::support::Browser::open_on(cx, Platform::Windows);
+        browser.set_tab_layout(cx, ardia_state::model::TabLayout::Top);
+        let palette = browser.view(cx, |view| view.look.p);
+        let tint = if palette.dark {
+            ardia_theme::RgbaColor::new(0.97, 0.95, 0.86, 1.0)
+        } else {
+            ardia_theme::RgbaColor::new(0.08, 0.09, 0.14, 1.0)
+        };
+        browser.update_page(
+            cx,
+            &browser.active(),
+            ardia_state::actions::PageUpdate {
+                url: Some("https://tinted.example/".into()),
+                theme_color: Some(Some(tint)),
+                ..Default::default()
+            },
+        );
+        let settle = |cx: &mut gpui::TestAppContext| {
+            for _ in 0..4 {
+                crate::sidebar::motion_clock::advance(std::time::Duration::from_millis(400));
+                cx.executor()
+                    .advance_clock(std::time::Duration::from_millis(400));
+                browser.redraw(cx);
+            }
+        };
+        let assert_ink = |cx: &mut gpui::TestAppContext, want: Hsla, place: &str| {
+            for selector in [
+                "app-menu",
+                "caption-minimize",
+                "caption-maximize",
+                "caption-close",
+            ] {
+                let button = browser.drawn(cx, selector);
+                let inks: Vec<Hsla> = browser.update(cx, |_, window, _| {
+                    let scale = window.scale_factor();
+                    window
+                        .rendered_scene()
+                        .flatten_groups()
+                        .monochrome_sprites
+                        .iter()
+                        .filter(|sprite| {
+                            let at = sprite.bounds.center();
+                            sprite.color.a > 0.0
+                                && button.contains(&gpui::point(
+                                    gpui::px(at.x.0 / scale),
+                                    gpui::px(at.y.0 / scale),
+                                ))
+                        })
+                        .map(|sprite| sprite.color)
+                        .collect()
+                });
+                assert!(!inks.is_empty(), "{place}: {selector} paints a glyph");
+                for ink in inks {
+                    assert!(
+                        contrast(ink, want) < 1.05,
+                        "{place}: {selector} is {ink:?}, not {want:?}"
+                    );
+                }
+            }
+        };
+        settle(cx);
+        assert_ink(cx, palette.icon, "on the strip");
+        browser.toggle_sidebar(cx);
+        settle(cx);
+        assert_ink(
+            cx,
+            crate::content::toolbar::site_ink(tint).icon,
+            "on the tinted toolbar",
+        );
+        crate::sidebar::motion_clock::run_freely();
     }
 
     #[test]
