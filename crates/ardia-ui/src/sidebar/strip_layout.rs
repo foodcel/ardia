@@ -253,6 +253,36 @@ pub fn strip_entries(state: &BrowserState, window: &str) -> Vec<Entry> {
     out
 }
 
+pub type Stack = (GroupId, Vec<TabId>);
+
+pub fn stack_rows(entries: Vec<Entry>) -> (Vec<Entry>, Vec<Stack>) {
+    let mut stacks = Vec::new();
+    let row = entries
+        .into_iter()
+        .map(|entry| match entry {
+            Entry::Group { id, members, .. } => {
+                stacks.push((id.clone(), members.iter().flat_map(Member::tabs).collect()));
+                Entry::Group {
+                    id,
+                    collapsed: true,
+                    members: Vec::new(),
+                }
+            }
+            other => other,
+        })
+        .collect();
+    (row, stacks)
+}
+
+pub fn active_stack<'a>(stacks: &'a [Stack], active: &TabId) -> Option<&'a Stack> {
+    stacks.iter().find(|(_, tabs)| tabs.contains(active))
+}
+
+pub fn stack_chip_width(room: f32, count: usize) -> f32 {
+    let count = count.max(1) as f32;
+    ((room - GAP * (count - 1.0)) / count).clamp(COMPACT_CHIP, MAX_CHIP)
+}
+
 pub fn needing_titles(icons: &[(TabId, String)]) -> Vec<TabId> {
     let mut seen: HashMap<&str, usize> = HashMap::new();
     for (_, icon) in icons {
@@ -925,6 +955,64 @@ mod tests {
         (0..n)
             .map(|i| Entry::Member(Member::Tab(TabId::new(format!("t{i}")))))
             .collect()
+    }
+
+    #[test]
+    fn stacks_fold_every_group_into_its_chip_and_keep_its_tabs_for_the_second_row() {
+        let t = |s: &str| TabId::new(s);
+        let entries = vec![
+            Entry::Member(Member::Tab(t("loose"))),
+            Entry::Group {
+                id: GroupId::new("video"),
+                collapsed: false,
+                members: vec![
+                    Member::Tab(t("v1")),
+                    Member::Folder {
+                        id: GroupId::new("inner"),
+                        tabs: vec![t("v2"), t("v3")],
+                    },
+                ],
+            },
+            Entry::Group {
+                id: GroupId::new("shop"),
+                collapsed: true,
+                members: vec![Member::Tab(t("s1"))],
+            },
+        ];
+        let (row, stacks) = stack_rows(entries.clone());
+        assert_eq!(row[0], entries[0]);
+        assert_eq!(
+            row[1],
+            Entry::Group {
+                id: GroupId::new("video"),
+                collapsed: true,
+                members: Vec::new(),
+            }
+        );
+        assert!(
+            matches!(&row[2], Entry::Group { collapsed: true, members, .. } if members.is_empty())
+        );
+        assert_eq!(
+            stacks[0],
+            (GroupId::new("video"), vec![t("v1"), t("v2"), t("v3")])
+        );
+        assert_eq!(
+            active_stack(&stacks, &t("v3")).map(|s| &s.0),
+            Some(&GroupId::new("video"))
+        );
+        assert_eq!(
+            active_stack(&stacks, &t("s1")).map(|s| &s.0),
+            Some(&GroupId::new("shop"))
+        );
+        assert_eq!(active_stack(&stacks, &t("loose")), None);
+    }
+
+    #[test]
+    fn second_row_tabs_share_the_row_within_the_strip_chip_limits() {
+        assert_eq!(stack_chip_width(2000.0, 4), MAX_CHIP);
+        assert_eq!(stack_chip_width(400.0 + 3.0 * GAP, 4), 100.0);
+        assert_eq!(stack_chip_width(100.0, 40), COMPACT_CHIP);
+        assert_eq!(stack_chip_width(500.0, 0), MAX_CHIP);
     }
 
     #[test]

@@ -13,6 +13,7 @@ struct SectionsMemo {
     groups: Arc<ardia_state::groups::Groups>,
     splits: Arc<ardia_state::state::SplitMap>,
     hides_empty_cards: bool,
+    stacks: bool,
     sections: Rc<Sections>,
 }
 
@@ -78,6 +79,7 @@ pub fn shared_sections_for(
                 groups: Arc::clone(&state.groups),
                 splits: Arc::clone(&state.splits),
                 hides_empty_cards: state.new_tab_opens_bar(),
+                stacks: state.settings.two_level_tab_stacks,
                 sections: Rc::clone(&sections),
             },
         );
@@ -112,6 +114,7 @@ impl SectionsMemo {
             && Arc::ptr_eq(&self.groups, &state.groups)
             && Arc::ptr_eq(&self.splits, &state.splits)
             && self.hides_empty_cards == state.new_tab_opens_bar()
+            && self.stacks == state.settings.two_level_tab_stacks
             && self.refresh_tabs(state, shows)
     }
 

@@ -1986,6 +1986,27 @@ struct GroupView<'a> {
     chip: f32,
     drawn: Option<f32>,
     glide: Option<(f32, f32, Option<Hsla>)>,
+    stack: Option<StackChip>,
+}
+
+struct StackChip {
+    count: usize,
+    active: bool,
+    last: Option<TabId>,
+}
+
+const STACK_COUNT_ROOM: f32 = 26.0;
+
+fn stack_chip(c: &Chrome, (_, tabs): &Stack, active: &TabId) -> StackChip {
+    StackChip {
+        count: tabs.len(),
+        active: tabs.contains(active),
+        last: tabs
+            .iter()
+            .filter_map(|id| c.state.tab(id.as_str()))
+            .max_by_key(|tab| tab.last_active_at)
+            .map(|tab| tab.id.clone()),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2072,6 +2093,7 @@ fn strip_group(c: &Chrome, g: GroupView, ctx: &StripCtx, measures: &Measures) ->
     let id = g.id;
     let chip = g.chip;
     let members = g.members;
+    let stack_active = g.stack.as_ref().is_some_and(|s| s.active);
     let (tint, bare) = group_tint(c, id);
     let expanded = !g.collapsed;
     let shown = members.iter().position(|m| m.holds(&ctx.active));
@@ -2238,8 +2260,10 @@ fn strip_group(c: &Chrome, g: GroupView, ctx: &StripCtx, measures: &Measures) ->
                 .w(px(width))
                 .h(px(ITEM_HEIGHT))
                 .rounded(px(tab_radius()))
-                .border(px(CHIP_HAIRLINE))
-                .border_color(if bare {
+                .border(px(if stack_active { 1.0 } else { CHIP_HAIRLINE }))
+                .border_color(if stack_active {
+                    p.text_tab.opacity(0.6)
+                } else if bare {
                     gpui::transparent_black()
                 } else {
                     p.pinned_resting_stroke
@@ -2332,7 +2356,9 @@ fn strip_group(c: &Chrome, g: GroupView, ctx: &StripCtx, measures: &Measures) ->
                     TabControl::content_inset(this, GROUP_CHIP_PAD_LEFT, GROUP_CHIP_PAD_RIGHT)
                 })
                 .tooltip(tooltip(
-                    if expanded {
+                    if g.stack.is_some() {
+                        "Show Group"
+                    } else if expanded {
                         "Collapse Group"
                     } else {
                         "Expand Group"
@@ -2341,19 +2367,25 @@ fn strip_group(c: &Chrome, g: GroupView, ctx: &StripCtx, measures: &Measures) ->
                     c.p,
                 ))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(move |_, window, cx| {
-                    ardia_telemetry::counts::count("tab_strip_group_toggles");
-                    toggle_emit.send(
-                        Msg::Store(Action::UpdateGroup {
-                            group: toggle_id.clone(),
-                            patch: GroupPatch {
-                                collapsed: Some(expanded),
-                                ..GroupPatch::default()
-                            },
-                        }),
-                        window,
-                        cx,
-                    )
+                .on_click({
+                    let last = g.stack.as_ref().map(|s| s.last.clone());
+                    move |_, window, cx| {
+                        let msg = match &last {
+                            Some(Some(tab)) => Msg::Store(Action::ActivateTab { tab: tab.clone() }),
+                            Some(None) => return,
+                            None => {
+                                ardia_telemetry::counts::count("tab_strip_group_toggles");
+                                Msg::Store(Action::UpdateGroup {
+                                    group: toggle_id.clone(),
+                                    patch: GroupPatch {
+                                        collapsed: Some(expanded),
+                                        ..GroupPatch::default()
+                                    },
+                                })
+                            }
+                        };
+                        toggle_emit.send(msg, window, cx)
+                    }
                 })
                 .on_mouse_down(MouseButton::Right, move |event, window, cx| {
                     cx.stop_propagation();
@@ -2370,10 +2402,27 @@ fn strip_group(c: &Chrome, g: GroupView, ctx: &StripCtx, measures: &Measures) ->
                         .ml(px(GROUP_TITLE_GAP - GROUP_NAME_INSET))
                         .w(px(name_width))
                         .px(px(GROUP_NAME_INSET))
-                        .text_color(if shown.is_some() { p.text } else { p.text_tab })
+                        .text_color(if shown.is_some() || stack_active {
+                            p.text
+                        } else {
+                            p.text_tab
+                        })
                         .truncate()
                         .child(name),
                 )
+                .when_some(g.stack.as_ref().map(|s| s.count), |this, count| {
+                    this.child(
+                        TextRole::Supporting
+                            .apply(div())
+                            .debug_selector(|| "strip-stack-count".into())
+                            .flex_none()
+                            .w(px(STACK_COUNT_ROOM))
+                            .flex()
+                            .justify_end()
+                            .text_color(p.text_tab)
+                            .child(count.to_string()),
+                    )
+                })
                 .when_some(
                     crate::sidebar::strip_drag::into_group_preview(
                         &c.window.id,
@@ -3274,18 +3323,28 @@ fn strip_group_width(state: &ardia_state::BrowserState, id: &GroupId) -> f32 {
         group_chip_frame(),
         measured(&group_name(state, id), type_size::small()),
         GROUP_TITLE_MAX,
-    )
+    ) + if state.settings.two_level_tab_stacks {
+        STACK_COUNT_ROOM
+    } else {
+        0.0
+    }
 }
 
 #[derive(Debug)]
 pub(super) struct StripRows {
     entries: Vec<Entry>,
     ids: Vec<TabId>,
+    stacks: Vec<Stack>,
 }
 
 impl StripRows {
     fn new(c: &Chrome) -> Self {
         let entries = strip_entries(c.state, c.window.id.as_str());
+        let (entries, stacks) = if c.state.settings.two_level_tab_stacks {
+            stack_rows(entries)
+        } else {
+            (entries, Vec::new())
+        };
         let ids: Vec<TabId> = entries
             .iter()
             .flat_map(|e| match e {
@@ -3294,7 +3353,11 @@ impl StripRows {
                 Entry::Member(m) => m.tabs(),
             })
             .collect();
-        Self { entries, ids }
+        Self {
+            entries,
+            ids,
+            stacks,
+        }
     }
 }
 
@@ -3974,6 +4037,11 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
                         chip: group_chip(id),
                         drawn: drawn.get(slot_index).copied(),
                         glide: group_glide,
+                        stack: rows
+                            .stacks
+                            .iter()
+                            .find(|(group, _)| group == id)
+                            .map(|stack| stack_chip(c, stack, &active)),
                     },
                     &ctx,
                     &measures,
@@ -4396,6 +4464,61 @@ pub fn tab_strip(c: &Chrome, rect: Rect) -> AnyElement {
             ),
         ))
         .into_any_element()
+}
+
+pub fn stack_row_shown(state: &ardia_state::BrowserState, window: &str) -> bool {
+    state.settings.two_level_tab_stacks
+        && state.effective_layout(window) == ardia_state::model::EffectiveLayout::TopStrip
+        && state.active_tab(window).is_some_and(|tab| {
+            tab.pin.is_none()
+                && ardia_state::groups::innermost_group_of(&state.groups, tab.id.as_str()).is_some()
+        })
+}
+
+pub fn stack_row(c: &Chrome, rect: Rect) -> Option<AnyElement> {
+    let rows = c.sections.strip.get_or_init(|| Arc::new(StripRows::new(c)));
+    let (group, tabs) = active_stack(&rows.stacks, &c.active?.id)?;
+    let room = new_tab_room(false);
+    let width = stack_chip_width(rect.w - FLARE * 2.0 - room - GAP, tabs.len());
+    let p = c.p;
+    let new_tab = {
+        let emit = c.emit.clone();
+        let group = group.clone();
+        TabControl::new_tab(
+            "strip-stack-new-tab",
+            ITEM_HEIGHT,
+            tab_radius(),
+            p,
+            row_look::quiet(c),
+        )
+        .flex_none()
+        .mt(px(ITEM_TOP))
+        .child(
+            IconButton::new("strip-stack-new-tab-button", Icon::Plus, c.p)
+                .square(ITEM_HEIGHT, tab_radius())
+                .glyph(NEW_TAB_ICON)
+                .color(row_look::tokens_of(c).new_tab_icon)
+                .fills(p.tab_hover, p.tab_pressed)
+                .tooltip("New Tab in Group", c.p)
+                .on_click(move |_, w, cx| emit.send(Msg::NewTabInGroup(group.clone()), w, cx)),
+        )
+    };
+    Some(
+        div()
+            .id("strip-stack-row")
+            .debug_selector(|| "strip-stack-row".into())
+            .place_at(rect)
+            .overflow_hidden()
+            .flex()
+            .gap(px(GAP))
+            .pl(px(FLARE))
+            .children(tabs.iter().filter_map(|id| {
+                let tab = c.state.tab(id.as_str())?;
+                Some(div().flex_none().child(tab_chip(c, tab, width)))
+            }))
+            .child(new_tab)
+            .into_any_element(),
+    )
 }
 
 pub fn forget_window(window: &WindowId) {

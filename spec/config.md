@@ -91,6 +91,8 @@ Ardia never creates the folder. `ardia config init` does, or the user does.
   builds never tint.
 - `slidingTabHighlight` (`true`) slides the selected tab's highlight to the tab you switch to, in the sidebar and in
   tabs across the top. Off, it appears there at once. Reduce Motion always turns it off.
+- `twoLevelTabStacks` (`false`) shows each tab group in the tabs across the top as one tab with its tab count.
+  While a tab in a group is selected, that group's tabs fill a second row under the first.
 - `mouseGestures` (`false`) turns on Edge-style mouse gestures on the Mac: hold the right button over a page and draw
   (← Back, → Forward, ↑↓ Reload, ↓→ Close Tab, ←↑ Reopen Closed Tab, →↑ New Tab, ↑← Previous Tab, ↑→ Next Tab). A
   right-click that doesn't draw still opens the page's menu, on release.

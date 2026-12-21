@@ -836,6 +836,10 @@ pub const ROWS: &[Row] = &[
         .says("Simple gives every tab one width and a count that opens the list. Genius adds tabs beside their source, folded sleeping tabs and the playing tab at the edge.")
         .keys("simple genius classic tab width tab strip horizontal tabs top tabs too many tabs scroll tabs tab count fold playing same width overflow")
         .when(When::TopTabs, ""),
+    row("tabs.twoLevelTabStacks", Tabs, "Layout", "Two-level tab groups", Toggle("twoLevelTabStacks"))
+        .says("Show each group as one tab, with its tabs in a second row while you're in it.")
+        .keys("two level tab stacks stacks second row two rows tab groups vivaldi group tabs nested row")
+        .when(When::TopTabs, ""),
     row("tabs.badges", Tabs, "Tabs and Top Apps", "Unread badges", Control::Custom(C::Badges))
         .says("Show unread counts on tabs and Top Apps.")
         .keys("unread badge badges bubble count notification notifications dot red gmail inbox messages arc show unread counts on tabs pinned tiles favorites indicators"),

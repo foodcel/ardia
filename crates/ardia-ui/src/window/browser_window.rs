@@ -4358,6 +4358,11 @@ impl BrowserWindowView {
             },
             morph,
         );
+        let computed = if tab_strip::stack_row_shown(&self.state, id) {
+            computed.with_stack_row(crate::sidebar::strip_layout::STRIP_HEIGHT)
+        } else {
+            computed
+        };
         self.layout = Some(computed);
         computed
     }
@@ -6047,6 +6052,22 @@ impl BrowserWindowView {
                 Some(tab_strip::uncovered_above(view, &layout, spec, strip_cover))
             }
         });
+        let stack_row = layout
+            .strip
+            .filter(|_| {
+                !root_replaced && tab_strip::stack_row_shown(chrome.state, self.window_id.as_str())
+            })
+            .and_then(|strip| {
+                tab_strip::stack_row(
+                    &chrome.ink(),
+                    Rect::new(
+                        strip.x,
+                        strip.bottom(),
+                        strip.w,
+                        crate::sidebar::strip_layout::STRIP_HEIGHT,
+                    ),
+                )
+            });
         let [card_under, card_over] =
             self.cover_page(card_view, &chrome, page, strip_cover, window, cx);
         self.publish_viewport_drawn_pages(&chrome, page, &natives);
@@ -6122,6 +6143,7 @@ impl BrowserWindowView {
             .children(sidebar_view)
             .children(embedded)
             .children(strip_view)
+            .children(stack_row)
             .when(stock_shown, |this| {
                 let under = this
                     .children(docked_resize.map(&resize_handle))

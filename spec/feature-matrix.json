@@ -979,6 +979,11 @@
       "iphone": "desktop-only:desktop-sidebar-and-toolbar-layout",
       "android": "desktop-only:desktop-sidebar-and-toolbar-layout"
     },
+    "twoLevelTabStacks": {
+      "desktop": "implemented",
+      "iphone": "desktop-only:desktop-sidebar-and-toolbar-layout",
+      "android": "desktop-only:desktop-sidebar-and-toolbar-layout"
+    },
     "undoReopensClosedTab": {
       "desktop": "implemented",
       "iphone": "desktop-only:desktop-pointer-and-keyboard-ux",

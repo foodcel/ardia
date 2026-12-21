@@ -295,6 +295,15 @@
   "synced": true
  },
  {
+  "key": "twoLevelTabStacks",
+  "schema": {
+   "type": "boolean"
+  },
+  "default": false,
+  "writable": true,
+  "synced": true
+ },
+ {
   "key": "showTabMenuButton",
   "schema": {
    "type": "boolean"

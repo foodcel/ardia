@@ -104,6 +104,22 @@ pub struct ChromeLayout {
 pub const DOCK_ROOM_SHARE: f32 = 0.6;
 
 impl ChromeLayout {
+    pub fn with_stack_row(self, row: f32) -> Self {
+        let Some(strip) = self.strip else {
+            return self;
+        };
+        let lower = |rect: Rect| Rect {
+            y: rect.y.max(strip.bottom()) + row,
+            h: (rect.h - row).max(0.0),
+            ..rect
+        };
+        Self {
+            card: lower(self.card),
+            unreserved_card: lower(self.unreserved_card),
+            ..self
+        }
+    }
+
     pub fn page(&self) -> Rect {
         Rect::new(
             self.card.x,
