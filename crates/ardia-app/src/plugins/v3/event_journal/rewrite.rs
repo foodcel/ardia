@@ -13,6 +13,21 @@ impl RewriteIo {
         replace: replace_atomically,
         overwrite: overwrite_in_place,
     };
+
+    pub(super) fn write(&self, path: &Path, bytes: &[u8]) -> bool {
+        match (self.replace)(path, bytes) {
+            Ok(()) => true,
+            Err(problem) => refused_replacement(&problem) && (self.overwrite)(path, bytes).is_ok(),
+        }
+    }
+}
+
+fn refused_replacement(problem: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{FileTooLarge, OutOfMemory, QuotaExceeded, StorageFull, WriteZero};
+    !matches!(
+        problem.kind(),
+        StorageFull | QuotaExceeded | FileTooLarge | WriteZero | OutOfMemory
+    )
 }
 
 pub(super) fn replace_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {

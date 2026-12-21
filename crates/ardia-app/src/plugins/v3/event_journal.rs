@@ -832,8 +832,7 @@ fn run_disk_op(
                     text.push_str(&line);
                     text.push('\n');
                 }
-                succeeded = (rewrite_io.replace)(&path, text.as_bytes()).is_ok()
-                    || (rewrite_io.overwrite)(&path, text.as_bytes()).is_ok();
+                succeeded = rewrite_io.write(&path, text.as_bytes());
             }
             if succeeded {
                 rewrite_dirty.store(false, Ordering::Release);
@@ -1114,6 +1113,10 @@ mod tests {
         Err(std::io::Error::other("refused"))
     }
 
+    fn out_of_space(_: &Path, _: &[u8]) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::StorageFull.into())
+    }
+
     fn reopen_and_compact(dir: &Path, rewrite_io: RewriteIo) -> EventJournal {
         let mut reopened = EventJournal::open(dir, true);
         reopened.rewrite_io = rewrite_io;
@@ -1157,7 +1160,13 @@ mod tests {
     #[test]
     fn every_rewrite_outcome_compacts_purges_or_stays_dirty_for_retry() {
         let compacted = "{\"seq\":9}\n";
-        for replace_ok in [true, false] {
+        type Write = fn(&Path, &[u8]) -> std::io::Result<()>;
+        let replaces: [(&str, Write); 3] = [
+            ("replaced", rewrite::replace_atomically),
+            ("refused", refuse),
+            ("out of space", out_of_space),
+        ];
+        for (replace, replace_io) in replaces {
             for overwrite_ok in [true, false] {
                 for for_purge in [true, false] {
                     let dir = tempfile::tempdir().unwrap();
@@ -1165,11 +1174,7 @@ mod tests {
                     std::fs::write(&path, "stale\n").unwrap();
                     let dirty = AtomicBool::new(!for_purge);
                     let rewrite_io = RewriteIo {
-                        replace: if replace_ok {
-                            rewrite::replace_atomically
-                        } else {
-                            refuse
-                        },
+                        replace: replace_io,
                         overwrite: if overwrite_ok {
                             rewrite::overwrite_in_place
                         } else {
@@ -1187,9 +1192,9 @@ mod tests {
                         &mut DiskWriter::default(),
                         rewrite_io,
                     );
-                    let case = (replace_ok, overwrite_ok, for_purge);
+                    let case = (replace, overwrite_ok, for_purge);
                     let on_disk = std::fs::read_to_string(&path).ok();
-                    if replace_ok || overwrite_ok {
+                    if replace == "replaced" || (replace == "refused" && overwrite_ok) {
                         assert_eq!(on_disk.as_deref(), Some(compacted), "{case:?}");
                         assert!(!dirty.load(Ordering::Acquire), "{case:?}");
                     } else if for_purge {
