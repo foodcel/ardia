@@ -302,11 +302,11 @@ pub fn placement(platform: Platform, spot: Spot, maximized: bool, frame: WindowF
     let sides = sides(platform, maximized, frame);
     match platform {
         Platform::Mac => Placement::default(),
-        Platform::Windows if !frame.full_screen && spot == Spot::Strip => Placement {
-            spot: vec![Control::Menu],
-            corner: sides.all(),
-            ..Placement::default()
-        },
+        Platform::Windows
+            if !frame.full_screen && matches!(spot, Spot::Strip | Spot::BareToolbar) =>
+        {
+            trailing_placement(sides.all(), spot)
+        }
         Platform::Windows => {
             let shown = sides.all();
             let mut row = vec![Control::Menu];
@@ -1041,12 +1041,7 @@ pub const CAPTION_COUNT: usize = 3;
 
 pub fn corner_floor() -> f32 {
     let m = corner_metrics();
-    let most = if platform() == Platform::Linux {
-        CAPTION_COUNT + 1
-    } else {
-        CAPTION_COUNT
-    };
-    CORNER_INSET + m.button + (most - 1) as f32 * m.pitch
+    CORNER_INSET + m.button + (MOST_CONTROLS - 1) as f32 * m.pitch
 }
 
 pub fn corner_plate(
@@ -1969,12 +1964,12 @@ mod tests {
                     Placement::default()
                 );
                 let windows = placement(Platform::Windows, spot, false, WindowFrame::OWN);
-                if spot.bare() {
+                if spot == Spot::Bare {
                     assert_eq!(windows.corner, vec![Minimize, Maximize, Close]);
                     assert!(windows.spot.is_empty());
-                } else if spot == Spot::Strip {
-                    assert_eq!(windows.corner, vec![Minimize, Maximize, Close], "{style:?}");
-                    assert_eq!(windows.spot, vec![Menu], "{style:?}");
+                } else if matches!(spot, Spot::Strip | Spot::BareToolbar) {
+                    assert_eq!(windows.corner, menu_captions, "{style:?} {spot:?}");
+                    assert!(windows.spot.is_empty(), "{style:?} {spot:?}");
                 } else {
                     assert_eq!(windows.spot, menu_captions, "{style:?} {spot:?}");
                     assert!(windows.corner.is_empty());
@@ -2671,10 +2666,11 @@ mod tests {
     }
 
     #[test]
-    fn the_strip_peek_keeps_only_the_menu_while_the_corner_holds_the_captions() {
+    fn the_strip_peek_leaves_out_what_the_toolbar_corner_holds() {
         assert_eq!(
             strip_peek_controls(Platform::Windows, false, WindowFrame::OWN, true),
-            vec![Control::Menu]
+            Vec::<Control>::new(),
+            "the toolbar corner holds the menu and captions, so the peek repeats none"
         );
         assert_eq!(
             strip_peek_controls(Platform::Windows, false, WindowFrame::OWN, false),
