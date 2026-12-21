@@ -907,6 +907,28 @@ fn strip_hover_card_follows_setting_timing_switching_and_press(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn the_strip_hover_card_cuts_its_hole_in_the_page_below_it(cx: &mut TestAppContext) {
+    let b = H(Browser::open_with(cx, |host| host.enable_page_slots()));
+    let first = b.active();
+    let other = b.new_tab(cx, "https://other.test/");
+    b.activate(cx, &first);
+    b.keys(cx, "shift-cmd-s");
+    let chip = b.box_of(cx, "strip-tab", &other);
+    let mut v = b.visual(cx);
+    hover_wait(&mut v, chip.center(), 1., 1500);
+    let card = v.debug_bounds("strip-hover-card").expect("card");
+    let scale = v.update(|window, _| window.scale_factor());
+    let bottom = f64::from(f32::from(card.bottom()) * scale);
+    let holes = b.host.measured_page_holes_for(&first);
+    assert!(
+        holes
+            .iter()
+            .any(|hole| (hole.frame.y + hole.frame.height - bottom).abs() <= 1.0),
+        "the card ending at {bottom} leaves no hole in the page: {holes:?}"
+    );
+}
+
+#[gpui::test]
 fn open_popover_or_sliding_sidebar_holds_hover_cards_back(cx: &mut TestAppContext) {
     let (b, a, _) = strip_with_two_tabs(cx);
     let window = b.window.as_str().to_owned();
