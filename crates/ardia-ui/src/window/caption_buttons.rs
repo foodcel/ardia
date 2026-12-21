@@ -302,6 +302,11 @@ pub fn placement(platform: Platform, spot: Spot, maximized: bool, frame: WindowF
     let sides = sides(platform, maximized, frame);
     match platform {
         Platform::Mac => Placement::default(),
+        Platform::Windows if !frame.full_screen && spot == Spot::Strip => Placement {
+            spot: vec![Control::Menu],
+            corner: sides.all(),
+            ..Placement::default()
+        },
         Platform::Windows => {
             let shown = sides.all();
             let mut row = vec![Control::Menu];
@@ -431,10 +436,10 @@ pub fn caption_row(platform: Platform, spot: Spot, frame: WindowFrame) -> bool {
 }
 
 pub fn wants_corner(platform: Platform, spot: Spot, frame: WindowFrame) -> bool {
-    if platform == Platform::Linux {
-        !placement(platform, spot, false, frame).corner.is_empty()
-    } else {
-        spot.bare()
+    match platform {
+        Platform::Mac => spot.bare(),
+        Platform::Windows if spot.bare() => true,
+        _ => !placement(platform, spot, false, frame).corner.is_empty(),
     }
 }
 
@@ -923,7 +928,7 @@ pub fn controls_on_screen(
     frame: WindowFrame,
 ) -> bool {
     let platform = platform();
-    let (count, row_end) = if platform == Platform::Linux {
+    let (count, row_end) = if platform != Platform::Mac {
         let placed = placement(platform, spot, false, frame);
         (placed.spot.len(), placed.row_end.len())
     } else {
@@ -1967,6 +1972,9 @@ mod tests {
                 if spot.bare() {
                     assert_eq!(windows.corner, vec![Minimize, Maximize, Close]);
                     assert!(windows.spot.is_empty());
+                } else if spot == Spot::Strip {
+                    assert_eq!(windows.corner, vec![Minimize, Maximize, Close], "{style:?}");
+                    assert_eq!(windows.spot, vec![Menu], "{style:?}");
                 } else {
                     assert_eq!(windows.spot, menu_captions, "{style:?} {spot:?}");
                     assert!(windows.corner.is_empty());
@@ -1974,7 +1982,7 @@ mod tests {
                 assert!(!windows.header_menu && !windows.caption_row);
                 assert_eq!(
                     wants_corner(Platform::Windows, spot, WindowFrame::OWN),
-                    spot.bare()
+                    spot.bare() || spot == Spot::Strip
                 );
                 assert_eq!(
                     wants_corner(Platform::Mac, spot, WindowFrame::OWN),
@@ -2316,7 +2324,10 @@ mod tests {
         }
         let strip = hidden_layout(EffectiveLayout::TopStrip, 1.0, 0.0, true);
         assert!(strip.controls.is_some());
-        assert_eq!(strip.caption_corner, None, "a shown tab strip holds them");
+        assert!(
+            strip.caption_corner.is_some() && corner_in_strip(&strip),
+            "a shown tab strip holds them in its trailing corner"
+        );
         let full_screen =
             crate::window::layout::chrome_layout(crate::window::layout::LayoutInput {
                 full_screen: true,

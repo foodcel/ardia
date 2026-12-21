@@ -4273,6 +4273,16 @@ pub fn strip_tabs_left(
     let peeking = layout.strip.is_none();
     if !insets::strip_keeps_light_slot(platform, frame, peeking) {
         strip_left(frame.with_full_screen(true), false)
+    } else if crate::window::caption_buttons::placement(
+        platform,
+        crate::window::caption_buttons::Spot::Strip,
+        false,
+        frame,
+    )
+    .spot
+        == [crate::window::caption_buttons::Control::Menu]
+    {
+        insets::full_screen_menu_right(frame) + crate::sidebar::strip_layout::LIGHTS_GAP
     } else {
         strip_left(
             frame,
