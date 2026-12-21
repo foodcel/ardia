@@ -39,6 +39,7 @@ pub struct DockMount {
     pub title: String,
     pub header: bool,
     pub float: bool,
+    pub slides_in: bool,
     pub edge: DockEdge,
 }
 
@@ -245,6 +246,7 @@ impl UiState {
                     title,
                     header,
                     float,
+                    slides_in,
                     edge,
                 } = *mount;
                 let owner = view.owner.clone();
@@ -254,6 +256,7 @@ impl UiState {
                     owner: owner.clone().into(),
                     header,
                     float,
+                    slides_in,
                     view: cx.new(|_| gpui::Empty).into(),
                     for_window: Some(chrome_slots::WindowViews::new(per_window(view))),
                 };

@@ -327,8 +327,13 @@ impl BrowserWindowView {
             let [left, right, ..] = layout.page_inset;
             layout.card.x = page.x - left;
             layout.card.w = page.w + left + right;
-        } else if self.dock.running(now) && layout.layout != EffectiveLayout::TopStrip {
+        } else if (self.dock.running(now) && layout.layout != EffectiveLayout::TopStrip)
+            || self.rail_slides.running(now)
+        {
             let r = Raster::new(sc);
+            for inset in &mut layout.page_inset[..2] {
+                *inset = r.points(r.device_dots(*inset));
+            }
             let card = &mut layout.card;
             let left = r.device_dots(card.x);
             let right = r.device_dots(card.right());

@@ -379,6 +379,7 @@ fn site_controls_make_room_for_whole_rows_below_a_top_dock(cx: &mut TestAppConte
             owner: "plugin:news".into(),
             header: true,
             float: false,
+            slides_in: false,
             for_window: None,
             view: cx.new(|_| gpui::Empty).into(),
         };

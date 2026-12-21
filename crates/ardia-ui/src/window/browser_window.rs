@@ -167,6 +167,8 @@ pub struct BrowserWindowView {
     pub(crate) ui: ChromeUi,
     pub(crate) dock: Motion,
     pub(super) dock_slide: Option<super::dock_motion::DockSlide>,
+    pub(crate) rail_slides: crate::window::dock_rails::RailSlides,
+    pub(super) rail_slide: Option<super::dock_motion::DockSlide>,
     slide_frames: Option<crate::window::slide_frames::SlideFrames>,
     pub(crate) peek: Motion,
     pub(crate) float_morph: Motion,
@@ -576,6 +578,8 @@ impl BrowserWindowView {
             ui: ChromeUi::default(),
             dock: Motion::rest(if shown { 1.0 } else { 0.0 }),
             dock_slide: None,
+            rail_slides: Default::default(),
+            rail_slide: None,
             slide_frames: None,
             peek: Motion::rest(0.0),
             float_morph: Motion::rest(0.0),
@@ -5463,18 +5467,17 @@ impl BrowserWindowView {
                 layout.frame.split_gap,
             ) * panel_motion.appear
         });
-        let mut dock_plans = if page_full {
-            Vec::new()
+        let mut dock_plans = Vec::new();
+        if page_full {
+            self.rail_slides.forget();
         } else {
-            crate::window::dock_rails::plan(&browser.docks, private)
-        };
+            dock_plans = crate::window::dock_rails::plan(&browser.docks, private);
+            self.slide_rails(&mut dock_plans, &browser.docks, private, now, window, cx);
+        }
+        let rails_moving = self.rail_slides.running(now);
+        let rails_hold_page = self.rails_hold_page(now);
         if stock_shown && !dock_plans.is_empty() {
-            crate::window::dock_rails::reserve(
-                &mut dock_plans,
-                &browser.docks,
-                &mut layout,
-                extension_room,
-            );
+            crate::window::dock_rails::reserve(&mut dock_plans, &mut layout, extension_room);
         } else {
             layout.reserve_side_panel_room(extension_room);
         }
@@ -5486,7 +5489,7 @@ impl BrowserWindowView {
             &mut layout,
             active_id.as_ref(),
             now,
-            side_panel.is_some() && panel_motion.moving,
+            (side_panel.is_some() && panel_motion.moving) || rails_hold_page,
             window,
         );
         self.pager_tint(window, cx, now);
@@ -5594,8 +5597,9 @@ impl BrowserWindowView {
             || panel_motion.moving
             || share_moving
             || toolbar_moving
+            || rails_moving
         {
-            if dock_moving {
+            if dock_moving || rails_moving {
                 window.hold_interactive_motion();
             }
             window.request_animation_frame();
@@ -6055,7 +6059,7 @@ impl BrowserWindowView {
         let [card_under, card_over] =
             self.cover_page(card_view, &chrome, page, strip_cover, window, cx);
         self.publish_viewport_drawn_pages(&chrome, page, &natives);
-        crate::window::dock_rails::float_over(&mut dock_plans, &browser.docks, layout.page_area());
+        crate::window::dock_rails::float_over(&mut dock_plans, layout.page_area());
         let place_rail = |plan: &crate::window::dock_rails::RailPlan, element: AnyElement| {
             let placed = if plan.opens_over_page() {
                 crate::window::dock_rails::floating(

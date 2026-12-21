@@ -106,6 +106,28 @@ pub struct ChromeLayout {
 
 pub const DOCK_ROOM_SHARE: f32 = 0.6;
 
+/// The room dock rails take beside the card, in `DockEdge::ALL` order.
+#[derive(Clone, Copy, Debug)]
+pub struct DockRooms {
+    pub sizes: [f32; 4],
+    /// How far each rail has slid in, with its gap: 0 is out of the window, 1 at rest.
+    pub shown: [f32; 4],
+    /// `sizes` and `shown` where the running slides leave the page widest, for a page held at one
+    /// width.
+    pub least: [[f32; 4]; 2],
+}
+
+impl From<[f32; 4]> for DockRooms {
+    fn from(sizes: [f32; 4]) -> Self {
+        let shown = [1.0; 4];
+        Self {
+            sizes,
+            shown,
+            least: [sizes, shown],
+        }
+    }
+}
+
 impl ChromeLayout {
     pub fn page(&self) -> Rect {
         let [left, right, top, bottom] = self.page_inset;
@@ -128,9 +150,10 @@ impl ChromeLayout {
         )
     }
 
-    pub(crate) fn inset_page(&mut self, inset: [f32; 4]) {
+    /// `least` is the inset where the running slides leave the page widest.
+    pub(crate) fn inset_page(&mut self, inset: [f32; 4], least: [f32; 4]) {
         self.page_inset = inset;
-        self.held.reserve_docks(0.0, |_| [inset[0], inset[1]]);
+        self.held.reserve_docks(0.0, |_| [least[0], least[1]]);
     }
 
     pub(crate) fn reserve_side_panel_room(&mut self, room: f32) {
@@ -149,16 +172,19 @@ impl ChromeLayout {
 
     fn reserve_dock_room_with_side_room(
         &mut self,
-        sizes: [f32; 4],
+        docks: DockRooms,
         side_room: f32,
     ) -> [Option<Rect>; 4] {
         let gap = self.frame.split_gap.max(0.0);
-        let room = |size: f32| {
+        let room = |size: f32, shown: f32| {
             if size.is_finite() && size > 0.0 {
-                size + gap
+                (size + gap) * shown
             } else {
                 0.0
             }
+        };
+        let rooms = |sizes: [f32; 4], shown: [f32; 4]| -> [f32; 4] {
+            std::array::from_fn(|edge| room(sizes[edge], shown[edge]))
         };
         let fit = |rooms: [f32; 2], span: f32| {
             let total = rooms[0] + rooms[1];
@@ -170,13 +196,21 @@ impl ChromeLayout {
                 rooms
             }
         };
-        let drop_empty = |extent: f32| if extent > gap { extent } else { 0.0 };
+        let drop_empty = |extent: f32, shown: f32| {
+            if extent > gap * shown { extent } else { 0.0 }
+        };
+        let DockRooms {
+            sizes,
+            shown,
+            least: [least_sizes, least_shown],
+        } = docks;
+        let [left, right, top, bottom] = rooms(sizes, shown);
         let card = self.card;
         let horizontal_span = (card.w - side_room.max(0.0)).max(0.0);
-        let [left, right] = fit([room(sizes[0]), room(sizes[1])], horizontal_span);
-        let [left, right] = [drop_empty(left), drop_empty(right)];
-        let [top, bottom] = fit([room(sizes[2]), room(sizes[3])], card.h);
-        let [top, bottom] = [drop_empty(top), drop_empty(bottom)];
+        let [left, right] = fit([left, right], horizontal_span);
+        let [left, right] = [drop_empty(left, shown[0]), drop_empty(right, shown[1])];
+        let [top, bottom] = fit([top, bottom], card.h);
+        let [top, bottom] = [drop_empty(top, shown[2]), drop_empty(bottom, shown[3])];
         let inner_x = card.x + left;
         let inner_w = (card.w - left - right).max(0.0);
         let rail = |extent: f32| (extent - gap).max(0.0);
@@ -199,9 +233,10 @@ impl ChromeLayout {
                 .max(crate::window::caption_buttons::corner_floor());
             corner[1] += top;
         }
+        let least = rooms(least_sizes, least_shown);
         let fit_h = |span| {
-            let [l, r] = fit([room(sizes[0]), room(sizes[1])], span);
-            [drop_empty(l), drop_empty(r)]
+            let [l, r] = fit([least[0], least[1]], span);
+            [drop_empty(l, least_shown[0]), drop_empty(r, least_shown[1])]
         };
         self.held.reserve_docks(side_room.max(0.0), fit_h);
         rects
@@ -209,7 +244,7 @@ impl ChromeLayout {
 
     pub fn reserve_docks_and_side_panels(
         &mut self,
-        dock_sizes: [f32; 4],
+        docks: impl Into<DockRooms>,
         side_room: f32,
     ) -> ([Option<Rect>; 4], Option<Rect>) {
         let side_room = if side_room.is_finite() {
@@ -217,7 +252,7 @@ impl ChromeLayout {
         } else {
             0.0
         };
-        let rails = self.reserve_dock_room_with_side_room(dock_sizes, side_room);
+        let rails = self.reserve_dock_room_with_side_room(docks.into(), side_room);
         let room = side_room.clamp(0.0, self.card.w);
         let undocked_room = side_room.clamp(0.0, self.held.undocked_width());
         self.reserve_side_panel_room_beside(room, undocked_room);

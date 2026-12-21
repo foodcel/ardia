@@ -203,6 +203,8 @@ pub struct DockPanel {
     pub header: bool,
     /// The rail sits over the page instead of pushing it aside (all of a rail's panels must ask).
     pub float: bool,
+    /// The rail slides in with this panel instead of being there at once.
+    pub slides_in: bool,
     pub view: AnyView,
     pub for_window: Option<WindowViews>,
 }
@@ -1710,6 +1712,7 @@ mod tests {
                     owner: "p".into(),
                     header: true,
                     float: false,
+                    slides_in: false,
                     for_window: None,
                     view,
                 },
@@ -1741,6 +1744,7 @@ mod tests {
             owner: "p".into(),
             header: true,
             float: false,
+            slides_in: false,
             for_window: None,
             view: cx.new(|_| Blank).into(),
         }
@@ -2056,6 +2060,7 @@ mod tests {
                     owner: "plugin:granted".into(),
                     header: true,
                     float: false,
+                    slides_in: false,
                     for_window: None,
                     view: cx.new(|_| Blank).into(),
                 },
@@ -2069,6 +2074,7 @@ mod tests {
                     owner: "plugin:withheld".into(),
                     header: true,
                     float: false,
+                    slides_in: false,
                     for_window: None,
                     view: cx.new(|_| Blank).into(),
                 },

@@ -1435,6 +1435,7 @@ fn replacing_a_dock_panel_keeps_one_view_mounted(cx: &mut TestAppContext) {
                 title: title.into(),
                 header: true,
                 float: false,
+                slides_in: false,
                 edge: ardia_state::docks::DockEdge::Right,
             }),
             None,

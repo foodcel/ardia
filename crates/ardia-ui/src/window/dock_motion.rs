@@ -1,11 +1,13 @@
 use std::time::{Duration, Instant};
 
+use ardia_state::docks::Docks;
 use ardia_state::model::EffectiveLayout;
 use ardia_theme::motion::Spring;
 
 use crate::content::auto_hide::{PageGlide, ToolbarHeight};
 use crate::sidebar::tab_strip::{PeekReveal, PeekSurface, cover_page, hold_peek, peek_reveal};
 use crate::window::browser_window::BrowserWindowView;
+use crate::window::dock_rails::RailPlan;
 use crate::window::layout::ChromeLayout;
 use crate::window::motion::{DockMove, PEEK_MOVE};
 
@@ -16,14 +18,55 @@ pub(super) struct DockSlide {
     held_counted: bool,
 }
 
+impl DockSlide {
+    fn outlasted_by_resize(&self) -> bool {
+        self.resize_ack.is_some_and(|ack| ack > self.duration)
+    }
+}
+
 impl BrowserWindowView {
     pub(super) fn refresh_dock_resize_ack(&mut self, now: Instant) {
-        if self.dock.running(now) {
+        if self.dock.running(now) || self.rail_slides.running(now) {
             let ack = self.single_page_resize_ack();
-            if let Some(slide) = &mut self.dock_slide {
+            for slide in [&mut self.dock_slide, &mut self.rail_slide]
+                .into_iter()
+                .flatten()
+            {
                 slide.resize_ack = ack;
             }
         }
+    }
+
+    /// Slides the plugin dock rails as the sidebar slides.
+    pub(super) fn slide_rails(
+        &mut self,
+        plans: &mut Vec<RailPlan>,
+        docks: &Docks,
+        private: bool,
+        now: Instant,
+        window: &gpui::Window,
+        cx: &gpui::App,
+    ) {
+        let (still, dragged) = (self.reduce_motion(cx), cx.has_active_drag());
+        let ends = self
+            .rail_slides
+            .follow(plans, docks, private, still, dragged, now);
+        if let Some(end) = ends {
+            crate::window::motion::begin_chrome_motion(window);
+            self.rail_slide = Some(DockSlide {
+                duration: end.saturating_duration_since(now),
+                resize_ack: self.single_page_resize_ack(),
+                held_counted: false,
+            });
+        }
+    }
+
+    pub(super) fn rails_hold_page(&self, now: Instant) -> bool {
+        self.rail_slides.running(now)
+            && self
+                .rail_slide
+                .as_ref()
+                .is_some_and(DockSlide::outlasted_by_resize)
     }
 
     pub(crate) fn dock_holds_page(&mut self, now: Instant) -> bool {
@@ -35,7 +78,7 @@ impl BrowserWindowView {
         let Some(slide) = self.dock_slide.as_mut() else {
             return false;
         };
-        if slide.resize_ack.is_none_or(|ack| ack <= slide.duration) {
+        if !slide.outlasted_by_resize() {
             return false;
         }
         if !slide.held_counted {

@@ -177,6 +177,15 @@ impl Motion {
         (self.value(after) - self.value(before)) / span
     }
 
+    /// The lowest value from here to where it comes to rest.
+    pub fn least(&self, now: Instant) -> f32 {
+        if self.running(now) {
+            self.from.min(self.to)
+        } else {
+            self.to
+        }
+    }
+
     pub fn ends_at(&self) -> Option<Instant> {
         self.start.map(|start| start + self.duration)
     }
