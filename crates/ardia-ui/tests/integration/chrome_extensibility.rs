@@ -535,6 +535,11 @@ fn four_edge_docks_reserve_room_switch_panels_persist_and_retain_context(cx: &mu
         resized.is_some_and(|size| size > 320) && grown.size.width > rail.size.width,
         "{resized:?} {rail:?} {grown:?}"
     );
+    let want = f32::from(rail.size.width) + 80.0;
+    assert!(
+        resized.is_some_and(|size| (size as f32 - want).abs() <= 1.0),
+        "the rail grows by the 80 px the pointer moved, not by half the gap more: {resized:?}, {want}"
+    );
 
     opened.act(
         cx,

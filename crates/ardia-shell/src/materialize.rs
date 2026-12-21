@@ -246,15 +246,28 @@ impl Materializer<'_> {
         }
         let handlers = node.handlers;
         let generation = self.snapshot.generation;
-        if let Some(handler) = handlers.mouse_down {
+        let owns_press = handlers.click.is_some();
+        if owns_press || handlers.mouse_down.is_some() {
             let sink = self.sink.clone();
+            // A clickable element owns its press, as Ardia's own buttons do: a window-drag
+            // area behind it (the toolbar in top-tab windows) would start a native move.
+            // One listener does both, since stopping the press skips the element's other ones.
             element =
-                element.on_mouse_down(MouseButton::Left, move |event: &MouseDownEvent, _, _| {
-                    sink.send(
-                        generation,
-                        handler,
-                        &mouse_payload(event.position, event.modifiers, Some(event.click_count)),
-                    );
+                element.on_mouse_down(MouseButton::Left, move |event: &MouseDownEvent, _, cx| {
+                    if let Some(handler) = handlers.mouse_down {
+                        sink.send(
+                            generation,
+                            handler,
+                            &mouse_payload(
+                                event.position,
+                                event.modifiers,
+                                Some(event.click_count),
+                            ),
+                        );
+                    }
+                    if owns_press {
+                        cx.stop_propagation();
+                    }
                 });
         }
         if let Some(handler) = handlers.mouse_up {
@@ -307,21 +320,17 @@ impl Materializer<'_> {
         }
         if let Some(handler) = handlers.click {
             let sink = self.sink.clone();
-            // A clickable element owns its press, as Ardia's own buttons do: a window-drag
-            // area behind it (the toolbar in top-tab windows) would start a native move.
-            element = element
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(move |event: &ClickEvent, _, _| {
-                    let count = match event {
-                        ClickEvent::Mouse(mouse) => Some(mouse.down.click_count),
-                        _ => None,
-                    };
-                    sink.send(
-                        generation,
-                        handler,
-                        &mouse_payload(event.position(), event.modifiers(), count),
-                    );
-                });
+            element = element.on_click(move |event: &ClickEvent, _, _| {
+                let count = match event {
+                    ClickEvent::Mouse(mouse) => Some(mouse.down.click_count),
+                    _ => None,
+                };
+                sink.send(
+                    generation,
+                    handler,
+                    &mouse_payload(event.position(), event.modifiers(), count),
+                );
+            });
         }
         if let Some(handler) = handlers.hover {
             let sink = self.sink.clone();

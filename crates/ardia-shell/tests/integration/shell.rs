@@ -91,6 +91,41 @@ fn a_click_on_a_plugin_button_never_reaches_a_window_drag_area_behind_it(app: &m
     assert_eq!(view_texts(&view, &mut cx), vec!["count 1"]);
 }
 
+const PRESS_AND_CLICK: &str = r#"
+import { View, div, text } from "ardia/ui";
+export default class PressAndClick extends View {
+  presses = 0;
+  clicks = 0;
+  render(cx) {
+    return div().size_full()
+      .onMouseDown(() => { this.presses += 1; cx.notify(); })
+      .onClick(() => { this.clicks += 1; cx.notify(); })
+      .child(text(`presses ${this.presses} clicks ${this.clicks}`));
+  }
+}
+"#;
+
+#[gpui::test]
+fn a_plugin_element_with_press_and_click_handlers_hears_both(app: &mut TestAppContext) {
+    let runtime = spawn(config(&[("press.js", PRESS_AND_CLICK)]));
+    let presses = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&presses);
+    let (root, cx) = app.add_window_view(move |_, cx| DragArea {
+        shell: cx.new(|cx| ShellView::manual(runtime, MountSpec::new("press.js"), cx)),
+        presses: seen,
+    });
+    let mut cx = cx.clone();
+    let view = root.read_with(&cx, |root, _| root.shell.clone());
+    settle(&view, &mut cx);
+    click_center(&mut cx);
+    wait_for_text(&view, &mut cx, "presses 1 clicks 1");
+    assert_eq!(
+        presses.load(Ordering::SeqCst),
+        0,
+        "the press still stops at the clickable element"
+    );
+}
+
 const APP_TSX: &str = r#"
 import { Button } from "./components/button";
 import type { ViewContext } from "ardia/ui";

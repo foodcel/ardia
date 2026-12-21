@@ -1,10 +1,11 @@
+use std::cell::Cell;
 use std::sync::Arc;
 
 use ardia_state::docks::{DockEdge, DockOp, Docks};
 use ardia_state::{Action, WindowId};
 use gpui::{
-    AnyElement, App, Context, DragMoveEvent, IntoElement, ParentElement, Render, SharedString,
-    Styled, Window, div, prelude::*,
+    AnyElement, App, Context, DragMoveEvent, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement, Pixels, Point, Render, SharedString, Styled, Window, div, prelude::*,
 };
 
 use crate::UiHost;
@@ -111,24 +112,34 @@ pub fn reserve(
 
 /// Places the floating rails along their edges of the page as drawn, which keeps its full size.
 pub fn float_over(plans: &mut [RailPlan], docks: &Docks, page: Rect) {
+    let mut sizes = [0.0; 4];
+    for plan in plans.iter().filter(|plan| plan.floats()) {
+        sizes[edge_slot(plan.edge)] = docks.rail(plan.edge).size_or(plan.edge) as f32;
+    }
+    let rects = over_page(sizes, page);
     for plan in plans.iter_mut().filter(|plan| plan.floats()) {
-        plan.rect = Some(over_page(
-            plan.edge,
-            docks.rail(plan.edge).size_or(plan.edge) as f32,
-            page,
-        ));
+        plan.rect = rects[edge_slot(plan.edge)];
     }
 }
 
-/// A floating rail's place: along its edge of the page, at its size, never larger than the page.
-fn over_page(edge: DockEdge, size: f32, page: Rect) -> Rect {
-    let (w, h) = (size.min(page.w), size.min(page.h));
-    match edge {
-        DockEdge::Left => Rect::new(page.x, page.y, w, page.h),
-        DockEdge::Right => Rect::new(page.x + page.w - w, page.y, w, page.h),
-        DockEdge::Top => Rect::new(page.x, page.y, page.w, h),
-        DockEdge::Bottom => Rect::new(page.x, page.y + page.h - h, page.w, h),
-    }
+/// The floating rails' places, with the corners of the pushed ones: the side rails take the page's
+/// full height, the top and bottom ones the room between them. Opposite rails share the page.
+fn over_page([left, right, top, bottom]: [f32; 4], page: Rect) -> [Option<Rect>; 4] {
+    let fit = |a: f32, b: f32, span: f32| {
+        let scale = (span / (a + b)).min(1.0);
+        [a * scale, b * scale]
+    };
+    let [left, right] = fit(left, right, page.w);
+    let [top, bottom] = fit(top, bottom, page.h);
+    let inner_x = page.x + left;
+    let inner_w = page.w - left - right;
+    [
+        Rect::new(page.x, page.y, left, page.h),
+        Rect::new(page.right() - right, page.y, right, page.h),
+        Rect::new(inner_x, page.y, inner_w, top),
+        Rect::new(inner_x, page.bottom() - bottom, inner_w, bottom),
+    ]
+    .map(|rect| (rect.w >= 1.0 && rect.h >= 1.0).then_some(rect))
 }
 
 fn edge_slot(edge: DockEdge) -> usize {
@@ -138,9 +149,16 @@ fn edge_slot(edge: DockEdge) -> usize {
         .unwrap_or(0)
 }
 
+/// `size` is the rail's size when the drag began.
 #[derive(Clone, Copy)]
 struct DockDrag {
     edge: DockEdge,
+    size: f32,
+}
+
+thread_local! {
+    /// Where the last press on a splitter landed.
+    static PRESS: Cell<Point<Pixels>> = const { Cell::new(Point::new(Pixels::ZERO, Pixels::ZERO)) };
 }
 
 struct DragGhost;
@@ -158,21 +176,19 @@ fn dispatch(host: &Arc<dyn UiHost>, window: &WindowId, op: DockOp) {
     });
 }
 
-fn dragged_size(edge: DockEdge, event: &DragMoveEvent<DockDrag>) -> f32 {
-    let bounds = event.bounds;
-    let at = event.event.position;
-    let extent = match edge {
-        DockEdge::Left => at.x - bounds.left(),
-        DockEdge::Right => bounds.right() - at.x,
-        DockEdge::Top => at.y - bounds.top(),
-        DockEdge::Bottom => bounds.bottom() - at.y,
+fn dragged_size(drag: DockDrag, press: Point<Pixels>, at: Point<Pixels>) -> f32 {
+    let grown = match drag.edge {
+        DockEdge::Left => at.x - press.x,
+        DockEdge::Right => press.x - at.x,
+        DockEdge::Top => at.y - press.y,
+        DockEdge::Bottom => press.y - at.y,
     };
-    crate::scale::points(extent)
+    drag.size + crate::scale::points(grown)
 }
 
 /// The grab strip spans the gap between the rail and the page, centred on it, at the width of the
 /// sidebar's edge: the pages on either side are native windows that would swallow the press.
-fn splitter(edge: DockEdge, gap: f32, p: &Palette) -> AnyElement {
+fn splitter(edge: DockEdge, size: f32, gap: f32, p: &Palette) -> AnyElement {
     let thick = crate::window::layout::RESIZE_HANDLE;
     let width = px(thick);
     let out = px(-(gap.max(0.0) + thick) / 2.0);
@@ -209,7 +225,10 @@ fn splitter(edge: DockEdge, gap: f32, p: &Palette) -> AnyElement {
             .cursor_row_resize(),
     };
     placed
-        .on_drag(DockDrag { edge }, |_, _, _, cx| cx.new(|_| DragGhost))
+        .on_mouse_down(MouseButton::Left, |event: &MouseDownEvent, _, _| {
+            PRESS.set(event.position)
+        })
+        .on_drag(DockDrag { edge, size }, |_, _, _, cx| cx.new(|_| DragGhost))
         .into_any_element()
 }
 
@@ -261,6 +280,10 @@ pub fn rail(
     gap: f32,
 ) -> AnyElement {
     let edge = plan.edge;
+    let size = plan.rect.map_or(0.0, |rect| match edge {
+        DockEdge::Left | DockEdge::Right => rect.w,
+        DockEdge::Top | DockEdge::Bottom => rect.h,
+    });
     let resize_host = Arc::clone(host);
     let resize_window = window.clone();
     let body = plan
@@ -293,7 +316,7 @@ pub fn rail(
                 &resize_window,
                 DockOp::Resize {
                     edge,
-                    size: dragged_size(edge, event),
+                    size: dragged_size(drag, PRESS.get(), event.event.position),
                 },
             );
         })
@@ -307,7 +330,7 @@ pub fn rail(
                 .rounded_b(px(radius))
                 .children(body),
         )
-        .child(splitter(edge, gap, p))
+        .child(splitter(edge, size, gap, p))
         .into_any_element();
     match lit {
         Some(handle) => crate::chrome_slots::outlined(handle, true, element),
@@ -362,6 +385,35 @@ mod tests {
     use gpui::{AppContext, TestAppContext};
 
     use super::*;
+
+    #[test]
+    fn floating_rails_never_overlap_and_give_the_sides_the_corners() {
+        let page = Rect::new(10.0, 20.0, 1000.0, 600.0);
+        assert_eq!(
+            over_page([200.0, 300.0, 100.0, 150.0], page),
+            [
+                Some(Rect::new(10.0, 20.0, 200.0, 600.0)),
+                Some(Rect::new(710.0, 20.0, 300.0, 600.0)),
+                Some(Rect::new(210.0, 20.0, 500.0, 100.0)),
+                Some(Rect::new(210.0, 470.0, 500.0, 150.0)),
+            ]
+        );
+        assert_eq!(
+            over_page([0.0, 0.0, 100.0, 0.0], page),
+            [None, None, Some(Rect::new(10.0, 20.0, 1000.0, 100.0)), None],
+            "a lone rail spans its whole edge"
+        );
+        assert_eq!(
+            over_page([1500.0, 500.0, 100.0, 0.0], page),
+            [
+                Some(Rect::new(10.0, 20.0, 750.0, 600.0)),
+                Some(Rect::new(760.0, 20.0, 250.0, 600.0)),
+                None,
+                None,
+            ],
+            "side rails wider than the page share it"
+        );
+    }
 
     struct Blank;
 
