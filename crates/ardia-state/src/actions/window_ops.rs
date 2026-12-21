@@ -699,6 +699,7 @@ impl Tx<'_> {
         Arc::make_mut(&mut self.s.persisted)
             .parked_pins
             .shift_remove(profile);
+        held::drop_adopted_pins(&mut self.s.persisted, profile, self.now);
         self.out.changes.note(Topics::PINS, false);
         let held_groups: HashMap<String, GroupId> = self
             .s

@@ -3,7 +3,7 @@ use crate::groups::TabGroup;
 use crate::ids::{GroupId, ProfileId, SplitId, TabId, WindowId};
 use crate::model::Millis;
 use crate::splits::SplitView;
-use crate::state::BrowserState;
+use crate::state::{BrowserState, Persisted};
 use crate::tabs::Tab;
 use crate::windows::BrowserWindow;
 use indexmap::IndexMap;
@@ -68,7 +68,7 @@ impl HeldSession {
         Some(held)
     }
 
-    fn without_pins_of(&self, profiles: &HashSet<ProfileId>, now: Millis) -> Self {
+    pub(crate) fn without_pins_of(&self, profiles: &HashSet<ProfileId>, now: Millis) -> Self {
         let mut held = self.clone();
         let pinned_groups: HashSet<GroupId> = held
             .groups
@@ -89,7 +89,12 @@ impl HeldSession {
         for w in held.windows.values_mut() {
             w.tab_ids.retain(|t| held.tabs.contains_key(t));
             w.active_tab_ids.retain(|_, t| held.tabs.contains_key(t));
-            if w.tab_ids.is_empty() {
+            let shows_profile = w.tab_ids.iter().any(|t| {
+                held.tabs
+                    .get(t)
+                    .is_some_and(|t| t.profile_id == w.profile_id)
+            });
+            if !shows_profile {
                 let shell = TabId::new(format!("{}-held", w.id));
                 let tab = Tab::new(shell.clone(), w.id.clone(), w.profile_id.clone(), "", now);
                 held.tabs.insert(shell.clone(), tab);
@@ -98,6 +103,25 @@ impl HeldSession {
             }
         }
         held
+    }
+
+    fn without_layout_overrides(&self, auto_hide: bool, tab_layout: bool) -> Option<Self> {
+        let overridden = |w: &BrowserWindow| {
+            (auto_hide && w.auto_hide_tabs.is_some()) || (tab_layout && w.tab_layout.is_some())
+        };
+        if !self.windows.values().any(overridden) {
+            return None;
+        }
+        let mut held = self.clone();
+        for w in held.windows.values_mut() {
+            if auto_hide {
+                w.auto_hide_tabs = None;
+            }
+            if tab_layout {
+                w.tab_layout = None;
+            }
+        }
+        Some(held)
     }
 
     pub fn saved_windows(&self) -> impl Iterator<Item = &BrowserWindow> + Clone {
@@ -132,17 +156,48 @@ impl BrowserState {
         };
         let (closed, _) = BrowserState::hydrate(data, now);
         let persisted = Arc::make_mut(&mut self.persisted);
-        let mut parked = HashSet::new();
         for (profile, pins) in &closed.persisted.parked_pins {
-            if !persisted.parked_pins.contains_key(profile) {
-                persisted.parked_pins.insert(profile.clone(), pins.clone());
-                parked.insert(profile.clone());
-            }
-        }
-        if !parked.is_empty() {
-            persisted.held = Some(Arc::new(held.without_pins_of(&parked, now)));
+            persisted
+                .parked_pins
+                .entry(profile.clone())
+                .or_insert_with(|| pins.clone());
         }
         self
+    }
+}
+
+pub(crate) fn without_profile(
+    held: &Option<Arc<HeldSession>>,
+    profile: &ProfileId,
+    fallback: &ProfileId,
+) -> Option<Arc<HeldSession>> {
+    let pruned = held
+        .as_ref()
+        .and_then(|h| h.without_profile(profile, fallback));
+    pruned.map(Arc::new).or_else(|| held.clone())
+}
+
+pub(crate) fn drop_layout_overrides(
+    persisted: &mut Arc<Persisted>,
+    auto_hide: bool,
+    tab_layout: bool,
+) {
+    let cleared = persisted
+        .held
+        .as_ref()
+        .and_then(|h| h.without_layout_overrides(auto_hide, tab_layout));
+    if let Some(held) = cleared {
+        Arc::make_mut(persisted).held = Some(Arc::new(held));
+    }
+}
+
+pub(crate) fn drop_adopted_pins(persisted: &mut Arc<Persisted>, profile: &ProfileId, now: Millis) {
+    let stripped = persisted
+        .held
+        .as_ref()
+        .map(|h| h.without_pins_of(&HashSet::from([profile.clone()]), now));
+    if let Some(held) = stripped {
+        Arc::make_mut(persisted).held = Some(Arc::new(held));
     }
 }
 
@@ -181,5 +236,41 @@ mod tests {
         assert_eq!(row.tab_ids, [TabId::new("a")]);
         assert_eq!(row.profile_id, kept);
         assert!(!row.active_tab_ids.contains_key(&gone));
+    }
+
+    #[test]
+    fn stripping_a_profile_s_pins_keeps_the_window_showing_that_profile() {
+        let (shown, other) = (ProfileId::new("shown"), ProfileId::new("other"));
+        let window = WindowId::new("window");
+        let mut held = HeldSession::default();
+        let mut row = BrowserWindow::new(window.clone(), WindowKind::Main, shown.clone(), 0);
+        for (id, profile, pinned) in [("pin", &shown, true), ("plain", &other, false)] {
+            let tab_id = TabId::new(id);
+            let mut tab = Tab::new(
+                tab_id.clone(),
+                window.clone(),
+                profile.clone(),
+                "https://a.test/",
+                0,
+            );
+            if pinned {
+                tab.pin = Some(crate::model::TabPin::Row);
+            }
+            row.tab_ids.push(tab_id.clone());
+            row.active_tab_ids.insert(profile.clone(), tab_id.clone());
+            held.tabs.insert(tab_id, tab);
+        }
+        held.windows.insert(window.clone(), row);
+        held.window_order.push(window.clone());
+        let stripped = held.without_pins_of(&HashSet::from([shown.clone()]), 0);
+        let row = &stripped.windows[&window];
+        assert_eq!(row.profile_id, shown);
+        assert!(
+            row.tab_ids
+                .iter()
+                .any(|t| stripped.tabs[t].profile_id == shown)
+        );
+        assert!(row.active_tab_ids.contains_key(&shown));
+        assert!(!stripped.tabs.contains_key(&TabId::new("pin")));
     }
 }

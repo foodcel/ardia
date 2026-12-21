@@ -520,3 +520,76 @@ fn a_held_window_holding_only_pins_comes_back_with_its_frame_and_pins() {
     assert_eq!(back["frame"], frame);
     assert!(pinned_urls(&restored, &pins_only).contains(&"https://pinned-only.test/"));
 }
+
+fn held_and_plain(doc: &serde_json::Value, now: i64) -> (BrowserState, BrowserState) {
+    let text = serde_json::to_vec(doc).expect("a session document");
+    let (_dir, data) = data_dir_with(&[(SESSION, &text)]);
+    let (plain, _, _) = load_state(&data, LoadOptions::default(), now);
+    let held = LoadOptions {
+        hold_saved_windows: true,
+        ..LoadOptions::default()
+    };
+    let (held, _, _) = load_state(&data, held, now);
+    (held, plain)
+}
+
+#[test]
+fn a_held_launch_restores_pins_splits_and_selection_as_a_normal_launch_does() {
+    let (mut world, window, tabs) = browsing();
+    let pinned = tabs[0].clone();
+    world.act(Action::ActivateTab {
+        tab: pinned.clone(),
+    });
+    world.act(Action::OpenSplitPane {
+        window: window.clone(),
+        side: SplitSide::Right,
+        url: Some("https://pane.test/".into()),
+    });
+    assert!(
+        world.state.split_of(pinned.as_str()).is_some(),
+        "the pin shares a split with an unpinned pane"
+    );
+    world.act(Action::ActivateTab {
+        tab: pinned.clone(),
+    });
+    let mut doc = world.state.to_session_value();
+    for row in rows_mut(&mut doc, "tabs") {
+        if row["id"] == json!(pinned.as_str()) {
+            row["url"] = json!("https://pinned.test/inner");
+        }
+    }
+    let (held, plain) = held_and_plain(&doc, world.now + 60_000);
+    let back = saved_from(&held, world.now + 120_000);
+    let view = |s: &BrowserState| {
+        (
+            s.tabs[&pinned].url.clone(),
+            s.windows[&window].active_tab_ids.clone(),
+            s.split_of(pinned.as_str()).map(|v| v.tab_ids()),
+        )
+    };
+    assert_eq!(view(&back), view(&plain));
+    assert_eq!(back.tabs[&pinned].url, "https://pinned.test/inner");
+}
+
+#[test]
+fn a_global_layout_choice_made_during_a_held_launch_reaches_held_windows() {
+    let (world, window, _) = browsing();
+    let mut doc = world.state.to_session_value();
+    for row in rows_mut(&mut doc, "windows") {
+        if row["id"] == json!(window.as_str()) {
+            row["tabLayout"] = json!("top");
+            row["autoHideTabs"] = json!(true);
+        }
+    }
+    let (held, plain) = held_and_plain(&doc, world.now + 60_000);
+    assert!(plain.windows[&window].tab_layout.is_some());
+    assert!(plain.windows[&window].auto_hide_tabs.is_some());
+    let mut during = World::from_state(held);
+    during.ids = ardia_state::ids::IdGen::with_launch("held-launch");
+    during.now = world.now + 90_000;
+    during.set_setting("tabLayout", "sidebar");
+    during.set_setting("autoHideTabs", !during.state.settings.auto_hide_tabs);
+    let back = saved_from(&during.state, world.now + 120_000);
+    assert_eq!(back.windows[&window].tab_layout, None);
+    assert_eq!(back.windows[&window].auto_hide_tabs, None);
+}
