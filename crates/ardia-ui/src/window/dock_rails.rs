@@ -38,6 +38,11 @@ impl RailPlan {
                 .get(self.active)
                 .is_none_or(|panel| panel.header)
     }
+
+    /// The rail sits over the page, which keeps its full size, when every panel on it asked to.
+    pub fn floats(&self) -> bool {
+        !self.panels.is_empty() && self.panels.iter().all(|panel| panel.float)
+    }
 }
 
 pub fn plan(docks: &Docks, private: bool) -> Vec<RailPlan> {
@@ -94,14 +99,36 @@ pub fn reserve(
     side_room: f32,
 ) -> Option<Rect> {
     let mut sizes = [0.0; 4];
-    for plan in plans.iter() {
+    for plan in plans.iter().filter(|plan| !plan.floats()) {
         sizes[edge_slot(plan.edge)] = docks.rail(plan.edge).size_or(plan.edge) as f32;
     }
     let (rects, side) = layout.reserve_docks_and_side_panels(sizes, side_room);
     for plan in plans.iter_mut() {
-        plan.rect = rects[edge_slot(plan.edge)];
+        plan.rect = rects[edge_slot(plan.edge)].filter(|_| !plan.floats());
     }
     side
+}
+
+/// Places the floating rails along their edges of the page as drawn, which keeps its full size.
+pub fn float_over(plans: &mut [RailPlan], docks: &Docks, page: Rect) {
+    for plan in plans.iter_mut().filter(|plan| plan.floats()) {
+        plan.rect = Some(over_page(
+            plan.edge,
+            docks.rail(plan.edge).size_or(plan.edge) as f32,
+            page,
+        ));
+    }
+}
+
+/// A floating rail's place: along its edge of the page, at its size, never larger than the page.
+fn over_page(edge: DockEdge, size: f32, page: Rect) -> Rect {
+    let (w, h) = (size.min(page.w), size.min(page.h));
+    match edge {
+        DockEdge::Left => Rect::new(page.x, page.y, w, page.h),
+        DockEdge::Right => Rect::new(page.x + page.w - w, page.y, w, page.h),
+        DockEdge::Top => Rect::new(page.x, page.y, page.w, h),
+        DockEdge::Bottom => Rect::new(page.x, page.y + page.h - h, page.w, h),
+    }
 }
 
 fn edge_slot(edge: DockEdge) -> usize {
@@ -293,6 +320,43 @@ pub fn placed(plan: &RailPlan, element: AnyElement) -> Option<AnyElement> {
     Some(div().place_at(rect).child(element).into_any_element())
 }
 
+/// A floating rail on Ardia's floating card (the peeked sidebar's surface), which cuts its hole in
+/// the page. The inner edge keeps a strip of card for the splitter, since the panel's own page
+/// would swallow a press there.
+pub fn floating(
+    plan: &RailPlan,
+    element: AnyElement,
+    look: &crate::look::Look,
+    window: [f32; 2],
+    radius: f32,
+) -> Option<AnyElement> {
+    let rect = plan.rect?;
+    let strip = px(crate::window::layout::RESIZE_HANDLE);
+    let body = match plan.edge {
+        DockEdge::Left => div().size_full().pr(strip),
+        DockEdge::Right => div().size_full().pl(strip),
+        DockEdge::Top => div().size_full().pb(strip),
+        DockEdge::Bottom => div().size_full().pt(strip),
+    };
+    let card = crate::sidebar::peek_backdrop::FloatingCard {
+        backdrop_id: "dock-float-backdrop",
+        window,
+        rect,
+        radius,
+        keep_active: false,
+        painted: None,
+        elevation: 1.0,
+    };
+    let shell = div().id(SharedString::from(format!(
+        "dock-float-{}",
+        plan.edge.as_str()
+    )));
+    Some(
+        crate::sidebar::peek_backdrop::floating_card(shell, look, card, body.child(element))
+            .into_any_element(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use gpui::{AppContext, TestAppContext};
@@ -315,6 +379,7 @@ mod tests {
                 title: "Chat".into(),
                 owner: "plugin:p".into(),
                 header: true,
+                float: false,
                 for_window: None,
                 view: cx.new(|_| Blank).into(),
             };
@@ -350,6 +415,7 @@ mod tests {
                 title: id.into(),
                 owner: "plugin:p".into(),
                 header,
+                float: false,
                 for_window: None,
                 view: cx.new(|_| Blank).into(),
             };

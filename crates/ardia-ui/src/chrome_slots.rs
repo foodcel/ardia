@@ -201,6 +201,8 @@ pub struct DockPanel {
     pub title: SharedString,
     pub owner: SharedString,
     pub header: bool,
+    /// The rail sits over the page instead of pushing it aside (all of a rail's panels must ask).
+    pub float: bool,
     pub view: AnyView,
     pub for_window: Option<WindowViews>,
 }
@@ -1707,6 +1709,7 @@ mod tests {
                     title: "Files".into(),
                     owner: "p".into(),
                     header: true,
+                    float: false,
                     for_window: None,
                     view,
                 },
@@ -1737,6 +1740,7 @@ mod tests {
             title: id.into(),
             owner: "p".into(),
             header: true,
+            float: false,
             for_window: None,
             view: cx.new(|_| Blank).into(),
         }
@@ -2051,6 +2055,7 @@ mod tests {
                     title: "Chat".into(),
                     owner: "plugin:granted".into(),
                     header: true,
+                    float: false,
                     for_window: None,
                     view: cx.new(|_| Blank).into(),
                 },
@@ -2063,6 +2068,7 @@ mod tests {
                     title: "Files".into(),
                     owner: "plugin:withheld".into(),
                     header: true,
+                    float: false,
                     for_window: None,
                     view: cx.new(|_| Blank).into(),
                 },

@@ -405,6 +405,7 @@ impl Manager {
                     id: dock.id.clone(),
                     title: dock.title.clone(),
                     header: true,
+                    float: false,
                     edge: dock.edge,
                 }),
                 None,

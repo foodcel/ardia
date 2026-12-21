@@ -99,11 +99,19 @@ pub fn dock_mount(ctx: &Arc<PluginCtx>, options: &Map<String, Value>) -> Result<
     if !header && !has_chrome(ctx) {
         return Err("header: false requires capabilities.chrome".into());
     }
+    let float = match options.get("float") {
+        None => false,
+        Some(value) => value.as_bool().ok_or("float must be true or false")?,
+    };
+    if float && !has_chrome(ctx) {
+        return Err("float: true requires capabilities.chrome".into());
+    }
     Ok(DockMount {
         view: view_of(ctx, options)?,
         id: id.to_owned(),
         title: title.to_owned(),
         header,
+        float,
         edge,
     })
 }
@@ -288,7 +296,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
             Signature::new()
                 .param(
                     "options",
-                    "{ id: string; title: string; edge: \"left\" | \"right\" | \"top\" | \"bottom\"; view: string; export?: string; props?: unknown; header?: boolean }",
+                    "{ id: string; title: string; edge: \"left\" | \"right\" | \"top\" | \"bottom\"; view: string; export?: string; props?: unknown; header?: boolean; float?: boolean }",
                 )
                 .returns("number"),
             move |args, responder| {

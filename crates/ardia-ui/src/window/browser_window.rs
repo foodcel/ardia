@@ -6055,7 +6055,22 @@ impl BrowserWindowView {
         let [card_under, card_over] =
             self.cover_page(card_view, &chrome, page, strip_cover, window, cx);
         self.publish_viewport_drawn_pages(&chrome, page, &natives);
-        let dock_elements: Vec<AnyElement> = dock_plans
+        crate::window::dock_rails::float_over(&mut dock_plans, &browser.docks, page);
+        let place_rail = |plan: &crate::window::dock_rails::RailPlan, element: AnyElement| {
+            let placed = if plan.floats() {
+                crate::window::dock_rails::floating(
+                    plan,
+                    element,
+                    &self.look,
+                    [layout.width, layout.height],
+                    layout.frame.radius,
+                )
+            } else {
+                crate::window::dock_rails::placed(plan, element)
+            };
+            placed.map(|element| (plan.floats(), element))
+        };
+        let (floating_docks, dock_elements): (Vec<_>, Vec<_>) = dock_plans
             .iter()
             .filter_map(|plan| {
                 let slot = SlotId::dock(plan.edge);
@@ -6073,23 +6088,30 @@ impl BrowserWindowView {
                                 &self.window_id,
                                 &p,
                                 layout.frame.radius,
-                                layout.frame.split_gap,
+                                // A floating rail keeps its splitter on its own inner strip.
+                                if plan.floats() {
+                                    crate::window::layout::RESIZE_HANDLE
+                                } else {
+                                    layout.frame.split_gap
+                                },
                             )
                         }
                     },
                 );
                 if root_replaced {
                     root_portal.push((slot.as_str().into(), element));
-                    crate::window::dock_rails::placed(
+                    place_rail(
                         plan,
                         crate::chrome_slots::native_slot(Some(slot.as_str().into()))
                             .into_any_element(),
                     )
                 } else {
-                    crate::window::dock_rails::placed(plan, element)
+                    place_rail(plan, element)
                 }
             })
-            .collect();
+            .partition(|(floats, _)| *floats);
+        let floating_docks = floating_docks.into_iter().map(|(_, element)| element);
+        let dock_elements = dock_elements.into_iter().map(|(_, element)| element);
         let content_overlay = (!private
             && stock_shown
             && !page_full
@@ -6151,6 +6173,8 @@ impl BrowserWindowView {
                         crate::window::frozen_page::bridge_layer(&chrome, page, picture)
                     }))
                     .children(card_over)
+                    // After the page, so their hole cuts it but not the panels' own pages.
+                    .children(floating_docks)
                     .children(capture_scene.map(|scene| self.capture_layer(&chrome, scene, cx)))
                     .children(crate::content::toolbar::floating_incognito_overlay(
                         &chrome, card,

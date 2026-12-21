@@ -132,6 +132,9 @@ These calls need `capabilities.chrome`:
 
 - `registerDock({ ..., header: false })` drops the title strip while that panel is alone on its
   rail. A rail with two or more panels always shows the strip.
+- `registerDock({ ..., float: true })` floats the rail over the page instead of pushing it aside,
+  on Ardia's floating card, once every panel on that rail asks to. The page keeps its full size
+  underneath.
 - `setDock({ edge, size?, open?, windowId? })` sets the rail's size in points (40 to 1600) and
   opens or closes it, in every window the plugin can see, or only in `windowId`. The user can still
   drag the edge; a later `setDock` wins. A `windowId` that has closed changes nothing.

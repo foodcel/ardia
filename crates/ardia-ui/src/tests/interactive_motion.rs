@@ -965,6 +965,7 @@ pub(crate) fn open_dock(
             title: id.into(),
             owner: "plugin:test".into(),
             header: true,
+            float: false,
             for_window: None,
             view,
         };
