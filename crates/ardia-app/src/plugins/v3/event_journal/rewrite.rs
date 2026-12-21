@@ -45,12 +45,28 @@ fn retired(recovery: &Path) -> bool {
     }
 }
 
+fn latest_seq(bytes: &[u8]) -> u64 {
+    String::from_utf8_lossy(bytes)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter_map(|entry| entry.get("seq").and_then(serde_json::Value::as_u64))
+        .max()
+        .unwrap_or(0)
+}
+
 pub(super) fn recovered(path: &Path, max_bytes: u64) -> (PathBuf, bool) {
     let recovery = recovery_path(path);
     let staged = std::fs::metadata(&recovery).is_ok_and(|meta| meta.len() <= max_bytes);
     let Some(bytes) = staged.then(|| std::fs::read(&recovery).ok()).flatten() else {
         return (path.to_path_buf(), !retired(&recovery));
     };
+    let primary = std::fs::metadata(path)
+        .is_ok_and(|meta| meta.len() <= max_bytes)
+        .then(|| std::fs::read(path).ok())
+        .flatten();
+    if primary.is_some_and(|primary| latest_seq(&primary) >= latest_seq(&bytes)) {
+        return (path.to_path_buf(), !retired(&recovery));
+    }
     if overwrite_in_place(path, &bytes).is_err() {
         return (recovery, true);
     }

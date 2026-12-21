@@ -1241,6 +1241,31 @@ mod tests {
     }
 
     #[test]
+    fn a_stale_staged_copy_never_rolls_back_a_newer_journal() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir
+            .path()
+            .join(super::super::grants::GRANTS_FOLDER)
+            .join(JOURNAL_FILE);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let lines = |seqs: std::ops::RangeInclusive<u64>| -> String {
+            seqs.map(|seq| {
+                format!("{{\"seq\":{seq},\"atMs\":{seq},\"type\":\"changed\",\"payload\":{{}}}}\n")
+            })
+            .collect()
+        };
+        std::fs::write(&path, lines(1..=9)).unwrap();
+        std::fs::write(rewrite::recovery_path(&path), lines(1..=5)).unwrap();
+        assert_eq!(
+            rewrite::recovered(&path, MAX_JOURNAL_FILE_BYTES),
+            (path.clone(), false)
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), lines(1..=9));
+        assert!(!rewrite::recovery_path(&path).exists());
+        assert_eq!(EventJournal::open(dir.path(), true).latest_cursor(), 9);
+    }
+
+    #[test]
     fn every_rewrite_outcome_compacts_purges_or_stays_dirty_for_retry() {
         let compacted = "{\"seq\":9}\n";
         type Write = fn(&Path, &[u8]) -> std::io::Result<()>;
