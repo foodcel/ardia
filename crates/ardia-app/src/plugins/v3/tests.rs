@@ -2599,6 +2599,24 @@ fn a_plugin_moves_a_tab_into_another_window_and_it_stays_the_same_tab() {
         .expect("a second window")
         .window
         .expect("its id");
+    store
+        .dispatch(Action::CreateProfileAs {
+            id: ardia_state::ProfileId::new("p1"),
+            name: "P1".into(),
+            color: None,
+            icon: None,
+        })
+        .unwrap();
+    let elsewhere = store
+        .dispatch(Action::OpenWindow {
+            kind: ardia_state::windows::WindowKind::Main,
+            profile: Some(ardia_state::ProfileId::new("p1")),
+            url: Some("https://other.example/".into()),
+            frame: None,
+        })
+        .expect("a window in another profile")
+        .window
+        .expect("its id");
     let showing = store
         .snapshot()
         .active_tab(second.as_str())
@@ -2619,13 +2637,20 @@ async function run() {
   } catch (error: any) {
     refused = String(error?.message ?? error);
   }
+  let crossed = "";
+  try {
+    await move("TAB", "ELSEWHERE");
+  } catch (error: any) {
+    crossed = String(error?.message ?? error);
+  }
   await move("TAB", "SECOND");
-  await set("result", { refused });
+  await set("result", { refused, crossed });
 }
 void run();
 "#
             .replace("TAB", tab.as_str())
             .replace("SECOND", second.as_str())
+            .replace("ELSEWHERE", elsewhere.as_str())
             .as_str(),
         )],
     );
@@ -2637,6 +2662,13 @@ void run();
             .is_some_and(|why| why.contains("no window")),
         "{}",
         result["refused"]
+    );
+    assert!(
+        result["crossed"]
+            .as_str()
+            .is_some_and(|why| why.contains("profile")),
+        "a move into another profile's window is refused, since activating there would close its preview: {}",
+        result["crossed"]
     );
     let state = store.snapshot();
     assert_eq!(

@@ -767,6 +767,15 @@ pub fn tabs_module_with_watch(ctx: &Arc<PluginCtx>, watch: bool) -> HostModule {
                     if !window_visible(&state, &window, ctx.effective.private_windows) {
                         return Err(format!("there's no window {raw}"));
                     }
+                    let profiles = state
+                        .tab(tab.as_str())
+                        .zip(state.window(window.as_str()))
+                        .map(|(moving, into)| moving.profile_id == into.profile_id);
+                    if profiles != Some(true) {
+                        return Err(format!(
+                            "move only reaches windows showing the tab's profile, and {raw} shows another"
+                        ));
+                    }
                     let kept = state.active_tab(window.as_str()).map(|active| active.id.clone());
                     ctx.audit.record("tabs", &format!("move {tab} {window}"));
                     ctx.env.dispatch(Action::MoveTabs {
