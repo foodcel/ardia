@@ -96,6 +96,9 @@ pub fn dock_mount(ctx: &Arc<PluginCtx>, options: &Map<String, Value>) -> Result<
         None => true,
         Some(value) => value.as_bool().ok_or("header must be true or false")?,
     };
+    if !header && !has_chrome(ctx) {
+        return Err("header: false requires capabilities.chrome".into());
+    }
     Ok(DockMount {
         view: view_of(ctx, options)?,
         id: id.to_owned(),
@@ -105,6 +108,25 @@ pub fn dock_mount(ctx: &Arc<PluginCtx>, options: &Map<String, Value>) -> Result<
     })
 }
 
+fn has_chrome(ctx: &PluginCtx) -> bool {
+    ctx.manifest
+        .capabilities
+        .has(super::super::capabilities::Capability::Chrome)
+}
+
+fn rail_owned(ctx: &PluginCtx, edge: DockEdge) -> Result<(), String> {
+    if !has_chrome(ctx) {
+        return Err("setDock and dockState require capabilities.chrome".into());
+    }
+    if !ardia_ui::chrome_slots::owns_dock(&ctx.owner(), edge) {
+        return Err(format!(
+            "register a dock on the {} edge first",
+            edge.as_str()
+        ));
+    }
+    Ok(())
+}
+
 fn edge_arg(value: Option<&Value>) -> Result<DockEdge, String> {
     value
         .and_then(Value::as_str)
@@ -112,7 +134,6 @@ fn edge_arg(value: Option<&Value>) -> Result<DockEdge, String> {
         .ok_or_else(|| "edge must be left, right, top or bottom".to_owned())
 }
 
-/// The rail changes one `setDock` call asks for, in the order they apply.
 pub fn dock_ops(options: &Map<String, Value>) -> Result<Vec<DockOp>, String> {
     let edge = edge_arg(options.get("edge"))?;
     let mut ops = Vec::new();
@@ -143,7 +164,6 @@ pub fn rail_json(docks: &Docks, edge: DockEdge) -> Value {
     json!({ "size": rail.size_or(edge), "open": !rail.collapsed })
 }
 
-/// The windows a dock call reaches: the one it names, or every window the plugin can see.
 fn dock_windows(
     state: &BrowserState,
     named: Option<&Value>,
@@ -151,12 +171,15 @@ fn dock_windows(
 ) -> Result<Vec<WindowId>, String> {
     let visible = |window: &WindowId| super::state::window_visible(state, window, private_windows);
     match named {
-        None | Some(Value::Null) => Ok(state.window_order.iter().filter(|w| visible(w)).cloned().collect()),
+        None | Some(Value::Null) => Ok(state
+            .window_order
+            .iter()
+            .filter(|w| visible(w))
+            .cloned()
+            .collect()),
         Some(Value::String(raw)) => {
             let window = WindowId::new(raw);
-            visible(&window)
-                .then(|| vec![window])
-                .ok_or_else(|| format!("there's no window {raw}"))
+            Ok(visible(&window).then_some(window).into_iter().collect())
         }
         Some(_) => Err("windowId must be a string".into()),
     }
@@ -292,6 +315,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
                 let options = options_arg(&args, 0);
                 set_dock_ctx.io(responder, move |ctx| {
                     let ops = dock_ops(&options)?;
+                    rail_owned(ctx, edge_arg(options.get("edge"))?)?;
                     let state = ctx.env.state().ok_or(STOPPED)?;
                     let windows =
                         dock_windows(&state, options.get("windowId"), ctx.effective.private_windows)?;
@@ -315,6 +339,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
                 .returns("{ size: number; open: boolean } | null"),
             move |args| {
                 let edge = edge_arg(args.first())?;
+                rail_owned(&dock_state_ctx, edge)?;
                 let state = dock_state_ctx.env.state().ok_or(STOPPED)?;
                 let private = dock_state_ctx.effective.private_windows;
                 let window = match args.get(1) {
@@ -412,7 +437,10 @@ mod tests {
         let edge = DockEdge::Left;
         assert_eq!(
             ops(json!({ "edge": "left", "size": 40, "open": true })),
-            Ok(vec![DockOp::Resize { edge, size: 40.0 }, DockOp::Open { edge }])
+            Ok(vec![
+                DockOp::Resize { edge, size: 40.0 },
+                DockOp::Open { edge }
+            ])
         );
         assert_eq!(
             ops(json!({ "edge": "left", "open": false })),
@@ -425,16 +453,35 @@ mod tests {
     }
 
     #[test]
+    fn a_dock_call_naming_a_closed_window_reaches_no_window_instead_of_failing() {
+        let state = BrowserState::default();
+        assert_eq!(
+            dock_windows(&state, Some(&json!("w-gone")), true),
+            Ok(Vec::new())
+        );
+        assert!(dock_windows(&state, Some(&json!(7)), true).is_err());
+    }
+
+    #[test]
     fn dock_state_reads_back_what_set_dock_wrote() {
         let mut docks = Docks::default();
         for op in ops(json!({ "edge": "left", "size": 40, "open": false })).unwrap() {
             docks.apply(op);
         }
-        assert_eq!(rail_json(&docks, DockEdge::Left), json!({ "size": 40, "open": false }));
+        assert_eq!(
+            rail_json(&docks, DockEdge::Left),
+            json!({ "size": 40, "open": false })
+        );
         for op in ops(json!({ "edge": "left", "size": 595.6, "open": true })).unwrap() {
             docks.apply(op);
         }
-        assert_eq!(rail_json(&docks, DockEdge::Left), json!({ "size": 596, "open": true }));
-        assert_eq!(rail_json(&docks, DockEdge::Right), json!({ "size": 320, "open": true }));
+        assert_eq!(
+            rail_json(&docks, DockEdge::Left),
+            json!({ "size": 596, "open": true })
+        );
+        assert_eq!(
+            rail_json(&docks, DockEdge::Right),
+            json!({ "size": 320, "open": true })
+        );
     }
 }

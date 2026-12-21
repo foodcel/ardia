@@ -200,9 +200,9 @@ pub struct DockPanel {
     pub id: SharedString,
     pub title: SharedString,
     pub owner: SharedString,
-    /// False hides the rail's title strip while this panel is the rail's only one.
     pub header: bool,
     pub view: AnyView,
+    pub for_window: Option<WindowViews>,
 }
 
 #[derive(Clone)]
@@ -362,6 +362,30 @@ thread_local! {
     static RECOVERABLE_WINDOWS: RefCell<Vec<gpui::WindowId>> = const { RefCell::new(Vec::new()) };
 }
 
+type DockOwner = (std::thread::ThreadId, SharedString, DockEdge);
+
+static DOCK_OWNERS: std::sync::Mutex<Vec<DockOwner>> = std::sync::Mutex::new(Vec::new());
+
+pub fn owns_dock(owner: &str, edge: DockEdge) -> bool {
+    DOCK_OWNERS.lock().is_ok_and(|known| {
+        known
+            .iter()
+            .any(|(_, who, at)| *at == edge && who.as_ref() == owner)
+    })
+}
+
+fn note_dock_owners(table: &SlotTable) {
+    let here = std::thread::current().id();
+    if let Ok(mut known) = DOCK_OWNERS.lock() {
+        known.retain(|(thread, _, _)| *thread != here);
+        known.extend(DockEdge::ALL.into_iter().flat_map(|edge| {
+            table.panels[edge_index(edge)]
+                .iter()
+                .map(move |entry| (here, entry.panel.owner.clone(), edge))
+        }));
+    }
+}
+
 pub fn note_recoverable_window(window: gpui::WindowId, recoverable: bool) {
     RECOVERABLE_WINDOWS.with_borrow_mut(|windows| {
         let known = windows.iter().position(|known| *known == window);
@@ -439,6 +463,7 @@ impl SlotHandle {
 fn edit<R>(cx: &mut App, change: impl FnOnce(&mut SlotTable) -> R) -> R {
     let registry = cx.default_global::<Registry>();
     let result = change(Rc::make_mut(&mut registry.table));
+    note_dock_owners(&registry.table);
     let table = Rc::clone(&registry.table);
     THREAD_TABLE.with_borrow_mut(|thread| *thread = Some(table));
     let revision = cx
@@ -1521,7 +1546,7 @@ pub fn view_contribution(
 #[path = "chrome_slots_window_views.rs"]
 mod window_views;
 
-pub use window_views::{MAX_WINDOW_VIEWS, MakeWindowView, window_view_contribution};
+pub use window_views::{MAX_WINDOW_VIEWS, MakeWindowView, WindowViews, window_view_contribution};
 
 pub fn forget_window_views(window: &str) -> usize {
     window_views::forget_window(window)
@@ -1630,6 +1655,7 @@ mod tests {
                     title: "Files".into(),
                     owner: "p".into(),
                     header: true,
+                    for_window: None,
                     view,
                 },
                 cx,
@@ -1659,8 +1685,24 @@ mod tests {
             title: id.into(),
             owner: "p".into(),
             header: true,
+            for_window: None,
             view: cx.new(|_| Blank).into(),
         }
+    }
+
+    #[gpui::test]
+    fn owns_dock_follows_registration_and_disposal(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let mut mine = panel("rail", cx);
+            mine.owner = "owns-dock-test".into();
+            assert!(!owns_dock("owns-dock-test", DockEdge::Left));
+            let handle = register_dock_panel(DockEdge::Left, mine, cx);
+            assert!(owns_dock("owns-dock-test", DockEdge::Left));
+            assert!(!owns_dock("owns-dock-test", DockEdge::Right));
+            assert!(!owns_dock("someone-else", DockEdge::Left));
+            assert!(handle.dispose(cx));
+            assert!(!owns_dock("owns-dock-test", DockEdge::Left));
+        });
     }
 
     #[gpui::test]
@@ -1957,6 +1999,7 @@ mod tests {
                     title: "Chat".into(),
                     owner: "plugin:granted".into(),
                     header: true,
+                    for_window: None,
                     view: cx.new(|_| Blank).into(),
                 },
                 cx,
@@ -1968,6 +2011,7 @@ mod tests {
                     title: "Files".into(),
                     owner: "plugin:withheld".into(),
                     header: true,
+                    for_window: None,
                     view: cx.new(|_| Blank).into(),
                 },
                 cx,

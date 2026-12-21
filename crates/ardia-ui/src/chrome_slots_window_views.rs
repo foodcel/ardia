@@ -53,6 +53,46 @@ pub fn kept_for(window: &str) -> Vec<(&'static str, usize)> {
     vec![("chrome_slots::window_views", kept)]
 }
 
+#[derive(Clone)]
+pub struct WindowViews {
+    make: MakeWindowView,
+    views: Views,
+}
+
+impl WindowViews {
+    pub fn new(make: MakeWindowView) -> Self {
+        let views: Views = Rc::default();
+        remember(&views);
+        Self { make, views }
+    }
+
+    pub fn element(&self, window: &str) -> AnyElement {
+        WindowView {
+            window: SharedString::from(window.to_owned()),
+            views: self.clone(),
+            inner: None,
+            failed: Rc::new(Cell::new(false)),
+        }
+        .into_any_element()
+    }
+
+    pub fn view(&self, window: &SharedString, cx: &mut App) -> AnyView {
+        if let Some(view) = self.views.borrow().get(window) {
+            return view.clone();
+        }
+        let view = (self.make)(window, cx);
+        let mut views = self.views.borrow_mut();
+        if views.len() >= MAX_WINDOW_VIEWS {
+            let evicted = views.keys().find(|known| *known != window).cloned();
+            if let Some(evicted) = evicted {
+                views.remove(&evicted);
+            }
+        }
+        views.insert(window.clone(), view.clone());
+        view
+    }
+}
+
 pub fn window_view_contribution(
     owner: impl Into<SharedString>,
     slot: SlotId,
@@ -60,16 +100,14 @@ pub fn window_view_contribution(
     make: MakeWindowView,
 ) -> Contribution {
     let failed = Rc::new(Cell::new(false));
-    let views: Views = Rc::default();
-    remember(&views);
+    let views = WindowViews::new(make);
     Contribution::new(owner, slot, mode, move |context, inner| {
         if failed.get() {
             return inner.unwrap_or_else(|| div().into_any_element());
         }
         WindowView {
             window: SharedString::from(context.window.to_owned()),
-            views: Rc::clone(&views),
-            make: Rc::clone(&make),
+            views: views.clone(),
             inner,
             failed: Rc::clone(&failed),
         }
@@ -79,28 +117,9 @@ pub fn window_view_contribution(
 
 struct WindowView {
     window: SharedString,
-    views: Views,
-    make: MakeWindowView,
+    views: WindowViews,
     inner: Option<AnyElement>,
     failed: Rc<Cell<bool>>,
-}
-
-impl WindowView {
-    fn view(&self, cx: &mut App) -> AnyView {
-        if let Some(view) = self.views.borrow().get(&self.window) {
-            return view.clone();
-        }
-        let view = (self.make)(&self.window, cx);
-        let mut views = self.views.borrow_mut();
-        if views.len() >= MAX_WINDOW_VIEWS {
-            let evicted = views.keys().find(|window| **window != self.window).cloned();
-            if let Some(evicted) = evicted {
-                views.remove(&evicted);
-            }
-        }
-        views.insert(self.window.clone(), view.clone());
-        view
-    }
 }
 
 impl Element for WindowView {
@@ -114,7 +133,7 @@ impl Element for WindowView {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
-        let view = self.view(cx);
+        let view = self.views.view(&self.window, cx);
         let mut portal = Portal::new(view)
             .inner(self.inner.take())
             .failing(Rc::clone(&self.failed))
@@ -202,6 +221,26 @@ mod tests {
             "one view per window, made once and kept"
         );
         cx.update(|cx| assert!(handle.dispose(cx)));
+    }
+
+    #[gpui::test]
+    fn window_views_draw_the_view_made_for_the_window_they_are_drawn_in(cx: &mut TestAppContext) {
+        let made: Rc<RefCell<Vec<String>>> = Rc::default();
+        let log = Rc::clone(&made);
+        let views = WindowViews::new(Rc::new(move |window: &str, cx: &mut App| {
+            log.borrow_mut().push(window.to_owned());
+            cx.new(|_| Named(window.to_owned())).into()
+        }));
+        let visual = cx.add_empty_window();
+        for window in ["w1", "w2", "w1"] {
+            let views = views.clone();
+            visual.draw(
+                point(px(0.0), px(0.0)),
+                size(px(400.0), px(300.0)),
+                move |_, _| views.element(window),
+            );
+        }
+        assert_eq!(*made.borrow(), vec!["w1".to_owned(), "w2".to_owned()]);
     }
 
     #[gpui::test]

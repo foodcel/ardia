@@ -378,6 +378,7 @@ fn site_controls_make_room_for_whole_rows_below_a_top_dock(cx: &mut TestAppConte
             title: "News".into(),
             owner: "plugin:news".into(),
             header: true,
+            for_window: None,
             view: cx.new(|_| gpui::Empty).into(),
         };
         register_dock_panel_checked(ardia_state::docks::DockEdge::Top, panel, cx).unwrap()

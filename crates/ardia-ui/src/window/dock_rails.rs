@@ -32,9 +32,12 @@ impl RailPlan {
         highlighted.filter(|handle| self.handles.contains(handle))
     }
 
-    /// The title strip is how a rail switches panels, so only a lone panel can drop it.
     pub fn shows_header(&self) -> bool {
-        self.panels.len() > 1 || self.panels.get(self.active).is_none_or(|panel| panel.header)
+        self.panels.len() > 1
+            || self
+                .panels
+                .get(self.active)
+                .is_none_or(|panel| panel.header)
     }
 }
 
@@ -232,7 +235,10 @@ pub fn rail(
     let body = plan
         .panels
         .get(plan.active)
-        .map(|panel| crate::chrome_slots::Portal::new(panel.view.clone()));
+        .map(|panel| match &panel.for_window {
+            Some(views) => views.element(window.as_str()),
+            None => crate::chrome_slots::Portal::new(panel.view.clone()).into_any_element(),
+        });
     let lit = plan.lit(crate::chrome_slots::highlighted());
     let element = div()
         .id(SharedString::from(format!("dock-rail-{}", edge.as_str())))
@@ -305,6 +311,7 @@ mod tests {
                 title: "Chat".into(),
                 owner: "plugin:p".into(),
                 header: true,
+                for_window: None,
                 view: cx.new(|_| Blank).into(),
             };
             let handle = chrome_slots::register_dock_panel(DockEdge::Right, panel, cx);
@@ -339,6 +346,7 @@ mod tests {
                 title: id.into(),
                 owner: "plugin:p".into(),
                 header,
+                for_window: None,
                 view: cx.new(|_| Blank).into(),
             };
             let rail = || {

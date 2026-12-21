@@ -245,16 +245,17 @@ impl UiState {
                     header,
                     edge,
                 } = *mount;
-                let (owner, shown) = mount_view(view, cx);
+                let owner = view.owner.clone();
                 let panel = DockPanel {
                     id: id.clone().into(),
                     title: title.into(),
                     owner: owner.clone().into(),
                     header,
-                    view: shown.clone().into(),
+                    view: cx.new(|_| gpui::Empty).into(),
+                    for_window: Some(chrome_slots::WindowViews::new(per_window(view))),
                 };
                 let outcome = chrome_slots::register_dock_panel_checked(edge, panel, cx)
-                    .map(|handle| self.keep(owner, handle, Some(shown), Some(id)));
+                    .map(|handle| self.keep(owner, handle, None, Some(id)));
                 if outcome.is_ok() {
                     ardia_telemetry::plugins_v3::note(
                         ardia_telemetry::plugins_v3::Event::DockPanelRegistered,

@@ -1629,7 +1629,13 @@ fn opencode_side_chat_streams_follows_the_active_tab_and_leaves_no_process_behin
     });
     assert_eq!(shown.len(), 1);
     assert_eq!(shown[0].0, ardia_state::docks::DockEdge::Right);
-    let Ok(panel) = shown[0].1.view.clone().downcast::<ShellView>() else {
+    let views = shown[0]
+        .1
+        .for_window
+        .clone()
+        .expect("a plugin dock has a view per window");
+    let view = cx.update(|cx| views.view(&world.window.as_str().to_owned().into(), cx));
+    let Ok(panel) = view.downcast::<ShellView>() else {
         panic!("the dock holds the plugin's shell view");
     };
 
@@ -2576,4 +2582,119 @@ import { set } from "ardia/storage";
     );
     assert_eq!(result["refused"], 4);
     assert_eq!(result["existing"], "original");
+}
+
+#[test]
+fn a_plugin_moves_a_tab_into_another_window_and_it_stays_the_same_tab() {
+    let world = World::new();
+    let store = Arc::clone(world.host.store());
+    let tab = store.snapshot().windows[&world.window].tab_ids[0].clone();
+    let second = store
+        .dispatch(Action::OpenWindow {
+            kind: ardia_state::windows::WindowKind::Main,
+            profile: None,
+            url: Some("https://second.example/".into()),
+            frame: None,
+        })
+        .expect("a second window")
+        .window
+        .expect("its id");
+    world.plugin(
+        "mover",
+        manifest("mover", json!({ "tabs": true })),
+        &[(
+            "main.ts",
+            r#"
+import { move } from "ardia/tabs";
+import { set } from "ardia/storage";
+async function run() {
+  let refused = "";
+  try {
+    await move("TAB", "w-gone");
+  } catch (error: any) {
+    refused = String(error?.message ?? error);
+  }
+  await move("TAB", "SECOND");
+  await set("result", { refused });
+}
+void run();
+"#
+            .replace("TAB", tab.as_str())
+            .replace("SECOND", second.as_str())
+            .as_str(),
+        )],
+    );
+    world.approve("mover");
+    let result = world.wait_for_storage("mover", "result");
+    assert!(
+        result["refused"]
+            .as_str()
+            .is_some_and(|why| why.contains("no window")),
+        "{}",
+        result["refused"]
+    );
+    let state = store.snapshot();
+    assert_eq!(
+        state.tabs[&tab].window_id, second,
+        "moved, not closed and reopened"
+    );
+    assert!(state.windows[&second].tab_ids.contains(&tab));
+}
+
+#[test]
+fn set_dock_and_dock_state_need_the_chrome_capability_and_a_dock_on_that_edge() {
+    let world = World::new();
+    let probe = r#"
+import { dockState, registerDock, setDock } from "ardia/chrome";
+import { set } from "ardia/storage";
+const why = async (run: () => unknown) => {
+  try {
+    await Promise.race([run(), new Promise((done) => setTimeout(done, 200))]);
+    return "";
+  } catch (error: any) {
+    return String(error?.message ?? error);
+  }
+};
+async function run() {
+  await set("result", {
+    set: await why(() => setDock({ edge: "left", size: 40 })),
+    read: await why(() => dockState("left")),
+    headerless: await why(() => registerDock({ id: "rail", title: "Rail", edge: "left", header: false, view: "rail.tsx" })),
+  });
+}
+void run();
+"#;
+    let view = "export default function Rail(){return <div>Rail</div>}";
+    world.plugin(
+        "bare",
+        manifest("bare", json!({})),
+        &[("main.ts", probe), ("rail.tsx", view)],
+    );
+    world.plugin(
+        "chromed",
+        manifest("chromed", json!({ "chrome": true })),
+        &[("main.ts", probe), ("rail.tsx", view)],
+    );
+    world.approve("bare");
+    world.approve("chromed");
+    let bare = world.wait_for_storage("bare", "result");
+    for key in ["set", "read", "headerless"] {
+        assert!(
+            bare[key]
+                .as_str()
+                .is_some_and(|why| why.contains("capabilities.chrome")),
+            "{key}: {}",
+            bare[key]
+        );
+    }
+    let chromed = world.wait_for_storage("chromed", "result");
+    for key in ["set", "read"] {
+        assert!(
+            chromed[key]
+                .as_str()
+                .is_some_and(|why| why.contains("register a dock")),
+            "{key}: {}",
+            chromed[key]
+        );
+    }
 }

@@ -609,6 +609,7 @@ pub fn tabs_module_with_watch(ctx: &Arc<PluginCtx>, watch: bool) -> HostModule {
     let open_ctx = Arc::clone(ctx);
     let activate_ctx = Arc::clone(ctx);
     let close_ctx = Arc::clone(ctx);
+    let move_ctx = Arc::clone(ctx);
     let navigate_ctx = Arc::clone(ctx);
     let restore_ctx = Arc::clone(ctx);
     let layout_ctx = Arc::clone(ctx);
@@ -739,6 +740,38 @@ pub fn tabs_module_with_watch(ctx: &Arc<PluginCtx>, watch: bool) -> HostModule {
                     ctx.env.dispatch(Action::CloseTabs {
                         tabs: vec![tab],
                         last_closes_window: false,
+                    })?;
+                    Ok(Value::Null)
+                });
+            },
+        )
+        .async_fn(
+            "move",
+            Signature::new()
+                .param("tabId", "string")
+                .param("windowId", "string")
+                .returns("void"),
+            move |args, responder| {
+                move_ctx.io(responder, move |ctx| {
+                    if !ctx
+                        .manifest
+                        .capabilities
+                        .has(super::super::capabilities::Capability::Tabs)
+                    {
+                        return Err("move requires capabilities.tabs".into());
+                    }
+                    let tab = visible_tab(ctx, &text_arg(&args, 0, "tabId")?)?;
+                    let raw = text_arg(&args, 1, "windowId")?;
+                    let window = WindowId::new(&raw);
+                    let state = ctx.env.state().ok_or(STOPPED)?;
+                    if !window_visible(&state, &window, ctx.effective.private_windows) {
+                        return Err(format!("there's no window {raw}"));
+                    }
+                    ctx.audit.record("tabs", &format!("move {tab} {window}"));
+                    ctx.env.dispatch(Action::MoveTabs {
+                        tabs: vec![tab],
+                        window,
+                        before: None,
                     })?;
                     Ok(Value::Null)
                 });
