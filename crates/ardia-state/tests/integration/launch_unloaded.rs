@@ -457,3 +457,66 @@ fn a_pin_unpinned_during_a_held_launch_stays_unpinned_after_restart() {
         );
     }
 }
+
+fn rows_mut<'a>(doc: &'a mut serde_json::Value, key: &str) -> Vec<&'a mut serde_json::Value> {
+    match &mut doc[key] {
+        serde_json::Value::Array(rows) => rows.iter_mut().collect(),
+        serde_json::Value::Object(rows) => rows.values_mut().collect(),
+        _ => Vec::new(),
+    }
+}
+
+#[test]
+fn a_held_window_holding_only_pins_comes_back_with_its_frame_and_pins() {
+    let (mut world, window, _) = browsing();
+    let pins_only = world.open();
+    let pin = world.open_tab(&pins_only, "https://pinned-only.test/");
+    world.act(Action::PinTabs {
+        tabs: vec![pin.clone()],
+        pin: Some(TabPin::Row),
+    });
+    let unpinned: Vec<String> = world.state.windows[&pins_only]
+        .tab_ids
+        .iter()
+        .filter(|t| world.state.tabs[*t].pin.is_none())
+        .map(|t| t.as_str().to_owned())
+        .collect();
+    let mut doc = world.state.to_session_value();
+    let tabs: Vec<serde_json::Value> = rows_mut(&mut doc, "tabs")
+        .into_iter()
+        .filter(|row| !unpinned.iter().any(|id| row["id"] == json!(id)))
+        .map(|row| row.clone())
+        .collect();
+    doc["tabs"] = json!(tabs);
+    let mut frame = json!(null);
+    for row in rows_mut(&mut doc, "windows") {
+        if row["id"] == json!(pins_only.as_str()) {
+            let kept: Vec<serde_json::Value> = row["tabIds"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|id| !unpinned.iter().any(|gone| **id == json!(gone)))
+                .cloned()
+                .collect();
+            assert!(!kept.is_empty(), "the second window keeps its pins");
+            row["tabIds"] = json!(kept);
+            let profile = row["profileId"].as_str().unwrap().to_owned();
+            row["activeTabIds"] = json!({ profile: pin.as_str() });
+            row["frame"] = json!([120, 90, 1100, 720]);
+            frame = row["frame"].clone();
+        }
+    }
+    assert!(!frame.is_null());
+    let text = serde_json::to_vec(&doc).expect("a session document");
+    let (_dir, data) = data_dir_with(&[(SESSION, &text)]);
+    let held = LoadOptions {
+        hold_saved_windows: true,
+        ..LoadOptions::default()
+    };
+    let (state, _, _) = load_state(&data, held, world.now + 60_000);
+    let restored = saved_from(&state, world.now + 120_000);
+    assert_eq!(*restored.window_order, vec![window, pins_only.clone()]);
+    let back = serde_json::to_value(&restored.windows[&pins_only]).unwrap();
+    assert_eq!(back["frame"], frame);
+    assert!(pinned_urls(&restored, &pins_only).contains(&"https://pinned-only.test/"));
+}

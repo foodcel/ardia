@@ -68,7 +68,7 @@ impl HeldSession {
         Some(held)
     }
 
-    fn without_pins_of(&self, profiles: &HashSet<ProfileId>) -> Self {
+    fn without_pins_of(&self, profiles: &HashSet<ProfileId>, now: Millis) -> Self {
         let mut held = self.clone();
         let pinned_groups: HashSet<GroupId> = held
             .groups
@@ -89,6 +89,13 @@ impl HeldSession {
         for w in held.windows.values_mut() {
             w.tab_ids.retain(|t| held.tabs.contains_key(t));
             w.active_tab_ids.retain(|_, t| held.tabs.contains_key(t));
+            if w.tab_ids.is_empty() {
+                let shell = TabId::new(format!("{}-held", w.id));
+                let tab = Tab::new(shell.clone(), w.id.clone(), w.profile_id.clone(), "", now);
+                held.tabs.insert(shell.clone(), tab);
+                w.active_tab_ids.insert(w.profile_id.clone(), shell.clone());
+                w.tab_ids.push(shell);
+            }
         }
         held
     }
@@ -133,7 +140,7 @@ impl BrowserState {
             }
         }
         if !parked.is_empty() {
-            persisted.held = Some(Arc::new(held.without_pins_of(&parked)));
+            persisted.held = Some(Arc::new(held.without_pins_of(&parked, now)));
         }
         self
     }
