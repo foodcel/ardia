@@ -6440,7 +6440,7 @@ mod tests {
         assert!(!policy.handle_key(engine_window, &press(0x73, alone)));
 
         let mut registry = PluginKeymapRegistry::new();
-        for keys in ["f4", "ctrl-alt-1", "ctrl-f", "ctrl-t", "ctrl-alt-k p"] {
+        for keys in ["f4", "ctrl-alt-1", "ctrl-f", "ctrl-t", "ctrl-alt-q p"] {
             registry
                 .register(PluginBinding::new("plugin:p", "p.run", keys).unwrap())
                 .unwrap();
@@ -6467,12 +6467,13 @@ mod tests {
         for event in [
             press(0x31, alone),
             press(0x54, ctrl),
-            press(0x4B, ctrl_alt),
+            press(0x51, ctrl_alt),
             press(0x50, alone),
         ] {
-            assert!(!policy.handle_key(engine_window, &event), "{event:?}");
+            let taken = policy.handle_key(engine_window, &event);
+            let effects = h.app.take_effects();
+            assert!(!taken && effects.is_empty(), "{event:?} ran {effects:?}");
         }
-        assert!(h.app.take_effects().is_empty());
 
         assert!(policy.handle_key(engine_window, &press(0x46, ctrl)));
         assert!(
@@ -7633,22 +7634,25 @@ mod tests {
         h.slots(vec![moved]);
         assert_eq!(h.show_calls().len(), 3);
         assert!(h.has_retry());
-        h.wait_until(|s| s.show_calls().len() >= 4);
+        h.wait_until(|s| s.show_calls().len() >= 5);
         let shows = h.show_calls();
-        assert_eq!(shows.len(), 4);
         assert_eq!(
-            shows[3]["holes"],
-            json!([[320.0, 220.0, 240.0, 320.0, 12.0]])
+            shows.len(),
+            5,
+            "a retry may be the first show, so it cuts twice"
         );
+        for show in &shows[3..] {
+            assert_eq!(show["holes"], json!([[320.0, 220.0, 240.0, 320.0, 12.0]]));
+        }
         assert!(!h.has_retry());
 
         h.fail_next_show("applied without acknowledgment");
         h.slots(vec![menu]);
-        assert_eq!(h.show_calls().len(), 5);
+        assert_eq!(h.show_calls().len(), 6);
         h.slots(Vec::new());
         let shows = h.show_calls();
-        assert_eq!(shows.len(), 6);
-        assert!(shows[5].get("holes").is_none() && shows[5]["visible"] == json!(true));
+        assert_eq!(shows.len(), 7);
+        assert!(shows[6].get("holes").is_none() && shows[6]["visible"] == json!(true));
 
         let h = SlotApp::build(EngineBackend::Linux, false);
         h.slots(Vec::new());

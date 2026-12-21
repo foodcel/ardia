@@ -117,7 +117,11 @@ fn a_plugin_element_with_press_and_click_handlers_hears_both(app: &mut TestAppCo
     let mut cx = cx.clone();
     let view = root.read_with(&cx, |root, _| root.shell.clone());
     settle(&view, &mut cx);
-    click_center(&mut cx);
+    let at = gpui::point(gpui::px(40.0), gpui::px(20.0));
+    cx.simulate_mouse_down(at, gpui::MouseButton::Left, gpui::Modifiers::none());
+    // The press redraws the view, and an event aimed at the drawing before it is dropped.
+    wait_for_text(&view, &mut cx, "presses 1 clicks 0");
+    cx.simulate_mouse_up(at, gpui::MouseButton::Left, gpui::Modifiers::none());
     wait_for_text(&view, &mut cx, "presses 1 clicks 1");
     assert_eq!(
         presses.load(Ordering::SeqCst),
