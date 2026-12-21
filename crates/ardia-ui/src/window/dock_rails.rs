@@ -31,6 +31,11 @@ impl RailPlan {
     pub fn lit(&self, highlighted: Option<u64>) -> Option<u64> {
         highlighted.filter(|handle| self.handles.contains(handle))
     }
+
+    /// The title strip is how a rail switches panels, so only a lone panel can drop it.
+    pub fn shows_header(&self) -> bool {
+        self.panels.len() > 1 || self.panels.get(self.active).is_none_or(|panel| panel.header)
+    }
 }
 
 pub fn plan(docks: &Docks, private: bool) -> Vec<RailPlan> {
@@ -255,7 +260,7 @@ pub fn rail(
                 },
             );
         })
-        .child(header(plan, host, window, p))
+        .children(plan.shows_header().then(|| header(plan, host, window, p)))
         .child(
             div()
                 .flex_1()
@@ -299,6 +304,7 @@ mod tests {
                 id: "p.chat".into(),
                 title: "Chat".into(),
                 owner: "plugin:p".into(),
+                header: true,
                 view: cx.new(|_| Blank).into(),
             };
             let handle = chrome_slots::register_dock_panel(DockEdge::Right, panel, cx);
@@ -320,6 +326,36 @@ mod tests {
             assert_eq!(rail.lit(Some(row + 1)), None, "other rows leave it alone");
             assert!(chrome_slots::set_highlight(None, cx));
             assert!(handle.dispose(cx));
+        });
+    }
+
+    #[gpui::test]
+    fn a_lone_headerless_panel_drops_the_title_strip_but_a_shared_rail_keeps_it(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            let panel = |id: &'static str, header: bool, cx: &mut App| DockPanel {
+                id: id.into(),
+                title: id.into(),
+                owner: "plugin:p".into(),
+                header,
+                view: cx.new(|_| Blank).into(),
+            };
+            let rail = || {
+                plan(&Docks::default(), false)
+                    .into_iter()
+                    .find(|rail| rail.edge == DockEdge::Left)
+                    .expect("the left rail is planned")
+            };
+            let bare = panel("p.rail", false, cx);
+            let lone = chrome_slots::register_dock_panel(DockEdge::Left, bare, cx);
+            assert!(!rail().shows_header());
+            let titled = panel("p.other", true, cx);
+            let other = chrome_slots::register_dock_panel(DockEdge::Left, titled, cx);
+            assert!(rail().shows_header(), "two panels need the strip to switch");
+            assert!(other.dispose(cx));
+            assert!(!rail().shows_header());
+            assert!(lone.dispose(cx));
         });
     }
 }

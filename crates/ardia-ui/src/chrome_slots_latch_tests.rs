@@ -27,6 +27,7 @@ fn panel(id: &'static str, cx: &mut App) -> DockPanel {
         id: id.into(),
         title: id.into(),
         owner: "plugin:p".into(),
+        header: true,
         view: cx.new(|_| Blank).into(),
     }
 }

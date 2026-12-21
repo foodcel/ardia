@@ -404,6 +404,7 @@ impl Manager {
                     view: view(&dock.view, &dock.export),
                     id: dock.id.clone(),
                     title: dock.title.clone(),
+                    header: true,
                     edge: dock.edge,
                 }),
                 None,

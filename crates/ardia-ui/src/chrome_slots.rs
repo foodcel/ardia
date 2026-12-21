@@ -200,6 +200,8 @@ pub struct DockPanel {
     pub id: SharedString,
     pub title: SharedString,
     pub owner: SharedString,
+    /// False hides the rail's title strip while this panel is the rail's only one.
+    pub header: bool,
     pub view: AnyView,
 }
 
@@ -1627,6 +1629,7 @@ mod tests {
                     id: "files".into(),
                     title: "Files".into(),
                     owner: "p".into(),
+                    header: true,
                     view,
                 },
                 cx,
@@ -1655,6 +1658,7 @@ mod tests {
             id: id.into(),
             title: id.into(),
             owner: "p".into(),
+            header: true,
             view: cx.new(|_| Blank).into(),
         }
     }
@@ -1952,6 +1956,7 @@ mod tests {
                     id: "granted.chat".into(),
                     title: "Chat".into(),
                     owner: "plugin:granted".into(),
+                    header: true,
                     view: cx.new(|_| Blank).into(),
                 },
                 cx,
@@ -1962,6 +1967,7 @@ mod tests {
                     id: "withheld.files".into(),
                     title: "Files".into(),
                     owner: "plugin:withheld".into(),
+                    header: true,
                     view: cx.new(|_| Blank).into(),
                 },
                 cx,

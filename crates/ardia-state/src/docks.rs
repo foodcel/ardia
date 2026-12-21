@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::json;
 
-pub const MIN_DOCK_SIZE: u32 = 120;
+pub const MIN_DOCK_SIZE: u32 = 40;
 pub const MAX_DOCK_SIZE: u32 = 1600;
 pub const MAX_DOCK_PANELS: usize = 64;
 pub const MAX_PANEL_ID_LEN: usize = 128;

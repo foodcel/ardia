@@ -118,7 +118,20 @@ stays off, and Ardia never installs it for you.
 | `ardia/cdp` | `attach(tabId)`, `send`, `detach`; events `event`, `detached`. |
 | `ardia/theme` | `current`, `isDark`; event `changed`. |
 | `ardia/shortcuts` | `register(command, keys, { when })`, `unregister`; event `fired`. Chords must start with Cmd, Ctrl, Alt or a function key. |
-| `ardia/chrome` | `slots`, `registerSlot`, `registerDock`, `unregister`, `commands`, `notify`; event `command`. |
+| `ardia/chrome` | `slots`, `registerSlot`, `registerDock`, `setDock`, `dockState`, `unregister`, `commands`, `notify`; event `command`. |
+
+## Dock rails
+
+Each window edge holds one dock rail. Its panels share the rail's width (or height on the top and
+bottom edges), and a title strip on top switches between them.
+
+- `registerDock({ ..., header: false })` drops the title strip while that panel is alone on its
+  rail. A rail with two or more panels always shows the strip.
+- `setDock({ edge, size?, open?, windowId? })` sets the rail's size in points (40 to 1600) and
+  opens or closes it, in every window the plugin can see, or only in `windowId`. The user can still
+  drag the edge; a later `setDock` wins.
+- `dockState(edge, windowId?)` returns `{ size, open }` for that window, or the focused one, so a
+  plugin can keep the width the user dragged to. It returns `null` when there's no such window.
 
 ## Document files
 

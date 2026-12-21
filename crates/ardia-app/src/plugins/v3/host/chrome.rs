@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
 use ardia_shell::{HostModule, MountSpec, Signature};
-use ardia_state::docks::{DockEdge, valid_panel_id};
+use ardia_state::docks::{DockEdge, DockOp, Docks, valid_panel_id};
+use ardia_state::{Action, BrowserState, WindowId};
 use ardia_ui::chrome_slots::{Composition, SlotId, SlotPolicy, valid_panel_title};
 use serde_json::{Map, Value, json};
 
@@ -91,12 +92,74 @@ pub fn dock_mount(ctx: &Arc<PluginCtx>, options: &Map<String, Value>) -> Result<
         .and_then(Value::as_str)
         .and_then(DockEdge::parse)
         .ok_or("edge must be left, right, top or bottom")?;
+    let header = match options.get("header") {
+        None => true,
+        Some(value) => value.as_bool().ok_or("header must be true or false")?,
+    };
     Ok(DockMount {
         view: view_of(ctx, options)?,
         id: id.to_owned(),
         title: title.to_owned(),
+        header,
         edge,
     })
+}
+
+fn edge_arg(value: Option<&Value>) -> Result<DockEdge, String> {
+    value
+        .and_then(Value::as_str)
+        .and_then(DockEdge::parse)
+        .ok_or_else(|| "edge must be left, right, top or bottom".to_owned())
+}
+
+/// The rail changes one `setDock` call asks for, in the order they apply.
+pub fn dock_ops(options: &Map<String, Value>) -> Result<Vec<DockOp>, String> {
+    let edge = edge_arg(options.get("edge"))?;
+    let mut ops = Vec::new();
+    if let Some(size) = options.get("size") {
+        let size = size
+            .as_f64()
+            .filter(|size| size.is_finite())
+            .ok_or("size must be a number of points")?;
+        ops.push(DockOp::Resize {
+            edge,
+            size: size as f32,
+        });
+    }
+    match options.get("open") {
+        None => {}
+        Some(Value::Bool(true)) => ops.push(DockOp::Open { edge }),
+        Some(Value::Bool(false)) => ops.push(DockOp::Collapse { edge }),
+        Some(_) => return Err("open must be true or false".into()),
+    }
+    if ops.is_empty() {
+        return Err("setDock needs size or open".into());
+    }
+    Ok(ops)
+}
+
+pub fn rail_json(docks: &Docks, edge: DockEdge) -> Value {
+    let rail = docks.rail(edge);
+    json!({ "size": rail.size_or(edge), "open": !rail.collapsed })
+}
+
+/// The windows a dock call reaches: the one it names, or every window the plugin can see.
+fn dock_windows(
+    state: &BrowserState,
+    named: Option<&Value>,
+    private_windows: bool,
+) -> Result<Vec<WindowId>, String> {
+    let visible = |window: &WindowId| super::state::window_visible(state, window, private_windows);
+    match named {
+        None | Some(Value::Null) => Ok(state.window_order.iter().filter(|w| visible(w)).cloned().collect()),
+        Some(Value::String(raw)) => {
+            let window = WindowId::new(raw);
+            visible(&window)
+                .then(|| vec![window])
+                .ok_or_else(|| format!("there's no window {raw}"))
+        }
+        Some(_) => Err("windowId must be a string".into()),
+    }
 }
 
 pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
@@ -106,6 +169,8 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
     let drop_ctx = Arc::clone(ctx);
     let commands_ctx = Arc::clone(ctx);
     let notify_ctx = Arc::clone(ctx);
+    let set_dock_ctx = Arc::clone(ctx);
+    let dock_state_ctx = Arc::clone(ctx);
     HostModule::new(MODULE)
         .doc("Adds views to Ardia's chrome slots and dock rails, and shows notifications.")
         .sync_fn("actions", Signature::new().returns("string[]"), |_| {
@@ -200,7 +265,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
             Signature::new()
                 .param(
                     "options",
-                    "{ id: string; title: string; edge: \"left\" | \"right\" | \"top\" | \"bottom\"; view: string; export?: string; props?: unknown }",
+                    "{ id: string; title: string; edge: \"left\" | \"right\" | \"top\" | \"bottom\"; view: string; export?: string; props?: unknown; header?: boolean }",
                 )
                 .returns("number"),
             move |args, responder| {
@@ -213,6 +278,52 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
                         .send(UiOp::Dock(Box::new(mount), Some(responder))),
                     Err(problem) => responder.reject(problem),
                 }
+            },
+        )
+        .async_fn(
+            "setDock",
+            Signature::new()
+                .param(
+                    "options",
+                    "{ edge: \"left\" | \"right\" | \"top\" | \"bottom\"; size?: number; open?: boolean; windowId?: string }",
+                )
+                .returns("void"),
+            move |args, responder| {
+                let options = options_arg(&args, 0);
+                set_dock_ctx.io(responder, move |ctx| {
+                    let ops = dock_ops(&options)?;
+                    let state = ctx.env.state().ok_or(STOPPED)?;
+                    let windows =
+                        dock_windows(&state, options.get("windowId"), ctx.effective.private_windows)?;
+                    for window in windows {
+                        for op in &ops {
+                            ctx.env.dispatch(Action::Dock {
+                                window: window.clone(),
+                                op: op.clone(),
+                            })?;
+                        }
+                    }
+                    Ok(Value::Null)
+                });
+            },
+        )
+        .sync_fn(
+            "dockState",
+            Signature::new()
+                .param("edge", "\"left\" | \"right\" | \"top\" | \"bottom\"")
+                .opt_param("windowId", "string")
+                .returns("{ size: number; open: boolean } | null"),
+            move |args| {
+                let edge = edge_arg(args.first())?;
+                let state = dock_state_ctx.env.state().ok_or(STOPPED)?;
+                let private = dock_state_ctx.effective.private_windows;
+                let window = match args.get(1) {
+                    None | Some(Value::Null) => super::browser::focused_window(&state, private),
+                    named => dock_windows(&state, named, private)?.into_iter().next(),
+                };
+                Ok(window
+                    .and_then(|window| state.window(window.as_str()))
+                    .map_or(Value::Null, |window| rail_json(&window.docks, edge)))
             },
         )
         .async_fn(
@@ -290,5 +401,40 @@ mod tests {
         let (_, long_body) = sanitize_toast("ok", &"a".repeat(5000));
         assert_eq!(long_body.chars().count(), 1000);
         assert!(long_body.ends_with('…'));
+    }
+
+    fn ops(value: Value) -> Result<Vec<DockOp>, String> {
+        dock_ops(value.as_object().expect("an object"))
+    }
+
+    #[test]
+    fn set_dock_resizes_before_it_opens_or_closes_and_refuses_nonsense() {
+        let edge = DockEdge::Left;
+        assert_eq!(
+            ops(json!({ "edge": "left", "size": 40, "open": true })),
+            Ok(vec![DockOp::Resize { edge, size: 40.0 }, DockOp::Open { edge }])
+        );
+        assert_eq!(
+            ops(json!({ "edge": "left", "open": false })),
+            Ok(vec![DockOp::Collapse { edge }])
+        );
+        assert!(ops(json!({ "edge": "left" })).is_err(), "nothing to change");
+        assert!(ops(json!({ "edge": "middle", "size": 40 })).is_err());
+        assert!(ops(json!({ "edge": "left", "size": "wide" })).is_err());
+        assert!(ops(json!({ "edge": "left", "open": "yes" })).is_err());
+    }
+
+    #[test]
+    fn dock_state_reads_back_what_set_dock_wrote() {
+        let mut docks = Docks::default();
+        for op in ops(json!({ "edge": "left", "size": 40, "open": false })).unwrap() {
+            docks.apply(op);
+        }
+        assert_eq!(rail_json(&docks, DockEdge::Left), json!({ "size": 40, "open": false }));
+        for op in ops(json!({ "edge": "left", "size": 595.6, "open": true })).unwrap() {
+            docks.apply(op);
+        }
+        assert_eq!(rail_json(&docks, DockEdge::Left), json!({ "size": 596, "open": true }));
+        assert_eq!(rail_json(&docks, DockEdge::Right), json!({ "size": 320, "open": true }));
     }
 }
