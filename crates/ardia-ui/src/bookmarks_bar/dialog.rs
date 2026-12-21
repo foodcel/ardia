@@ -127,7 +127,7 @@ pub fn toolbar_anchor(layout: &ChromeLayout, bookmarks_bar: f32, pane: Option<Pa
             right: (layout.width - (card.x + card.w)) + RIGHT_INSET,
         };
     };
-    let pane_right = (card.x + rect.x + rect.w).clamp(card.x, card.x + card.w);
+    let pane_right = (layout.page().x + rect.x + rect.w).clamp(card.x, card.x + card.w);
     let bar_bottom = if rect.y > 0.5 {
         card.y + layout.toolbar + rect.y + bar
     } else {

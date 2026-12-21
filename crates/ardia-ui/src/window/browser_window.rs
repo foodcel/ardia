@@ -6055,9 +6055,9 @@ impl BrowserWindowView {
         let [card_under, card_over] =
             self.cover_page(card_view, &chrome, page, strip_cover, window, cx);
         self.publish_viewport_drawn_pages(&chrome, page, &natives);
-        crate::window::dock_rails::float_over(&mut dock_plans, &browser.docks, page);
+        crate::window::dock_rails::float_over(&mut dock_plans, &browser.docks, layout.page_area());
         let place_rail = |plan: &crate::window::dock_rails::RailPlan, element: AnyElement| {
-            let placed = if plan.floats() {
+            let placed = if plan.opens_over_page() {
                 crate::window::dock_rails::floating(
                     plan,
                     element,
@@ -6088,9 +6088,11 @@ impl BrowserWindowView {
                                 &self.window_id,
                                 &p,
                                 layout.frame.radius,
-                                // A floating rail keeps its splitter on its own inner strip.
-                                if plan.floats() {
+                                // Over the page the splitter keeps to the rail's own inner edge.
+                                if plan.opens_over_page() {
                                     crate::window::layout::RESIZE_HANDLE
+                                } else if plan.floats() {
+                                    0.0
                                 } else {
                                     layout.frame.split_gap
                                 },

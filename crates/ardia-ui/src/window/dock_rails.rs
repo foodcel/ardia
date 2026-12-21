@@ -1,7 +1,7 @@
 use std::cell::Cell;
 use std::sync::Arc;
 
-use ardia_state::docks::{DockEdge, DockOp, Docks};
+use ardia_state::docks::{DockEdge, DockOp, Docks, MIN_DOCK_SIZE};
 use ardia_state::{Action, WindowId};
 use gpui::{
     AnyElement, App, Context, DragMoveEvent, IntoElement, MouseButton, MouseDownEvent,
@@ -17,6 +17,9 @@ use crate::window::layout::{ChromeLayout, Rect};
 use crate::window::place_at::PlaceAt;
 
 pub const HEADER: f32 = 28.0;
+
+/// How much of a floating rail still pushes the page: its smallest size, an icon column.
+pub const PUSHED_STRIP: f32 = MIN_DOCK_SIZE as f32;
 
 #[derive(Clone)]
 pub struct RailPlan {
@@ -40,9 +43,21 @@ impl RailPlan {
                 .is_none_or(|panel| panel.header)
     }
 
-    /// The rail sits over the page, which keeps its full size, when every panel on it asked to.
+    /// Only the rail's first `PUSHED_STRIP` pushes the page, and the rest opens over it, when every
+    /// panel on it asked to.
     pub fn floats(&self) -> bool {
         !self.panels.is_empty() && self.panels.iter().all(|panel| panel.float)
+    }
+
+    pub fn opens_over_page(&self) -> bool {
+        self.floats() && self.extent() > PUSHED_STRIP
+    }
+
+    fn extent(&self) -> f32 {
+        self.rect.map_or(0.0, |rect| match self.edge {
+            DockEdge::Left | DockEdge::Right => rect.w,
+            DockEdge::Top | DockEdge::Bottom => rect.h,
+        })
     }
 }
 
@@ -107,16 +122,22 @@ pub fn reserve(
     for plan in plans.iter_mut() {
         plan.rect = rects[edge_slot(plan.edge)].filter(|_| !plan.floats());
     }
+    float_over(plans, docks, layout.page_area());
+    let mut inset = [0.0; 4];
+    for plan in plans.iter().filter(|plan| plan.floats()) {
+        inset[edge_slot(plan.edge)] = plan.extent().min(PUSHED_STRIP);
+    }
+    layout.inset_page(inset);
     side
 }
 
-/// Places the floating rails along their edges of the page as drawn, which keeps its full size.
-pub fn float_over(plans: &mut [RailPlan], docks: &Docks, page: Rect) {
+/// Places the floating rails along their edges of `area`, the page and their own strips beside it.
+pub fn float_over(plans: &mut [RailPlan], docks: &Docks, area: Rect) {
     let mut sizes = [0.0; 4];
     for plan in plans.iter().filter(|plan| plan.floats()) {
         sizes[edge_slot(plan.edge)] = docks.rail(plan.edge).size_or(plan.edge) as f32;
     }
-    let rects = over_page(sizes, page);
+    let rects = over_page(sizes, area);
     for plan in plans.iter_mut().filter(|plan| plan.floats()) {
         plan.rect = rects[edge_slot(plan.edge)];
     }
@@ -280,10 +301,7 @@ pub fn rail(
     gap: f32,
 ) -> AnyElement {
     let edge = plan.edge;
-    let size = plan.rect.map_or(0.0, |rect| match edge {
-        DockEdge::Left | DockEdge::Right => rect.w,
-        DockEdge::Top | DockEdge::Bottom => rect.h,
-    });
+    let size = plan.extent();
     let resize_host = Arc::clone(host);
     let resize_window = window.clone();
     let body = plan
@@ -343,8 +361,9 @@ pub fn placed(plan: &RailPlan, element: AnyElement) -> Option<AnyElement> {
     Some(div().place_at(rect).child(element).into_any_element())
 }
 
-/// A floating rail on Ardia's floating card (the peeked sidebar's surface), which cuts its hole in
-/// the page. The inner edge keeps a strip of card for the splitter, since the panel's own page
+/// A floating rail opened past its strip, on Ardia's floating card (the peeked sidebar's surface),
+/// which cuts its hole in the page. The page starts after the strip, so the hole only reaches the
+/// opened part. The inner edge keeps a strip of card for the splitter, since the panel's own page
 /// would swallow a press there.
 pub fn floating(
     plan: &RailPlan,
@@ -413,6 +432,73 @@ mod tests {
             ],
             "side rails wider than the page share it"
         );
+    }
+
+    #[gpui::test]
+    fn a_floating_rails_strip_pushes_the_page_and_only_the_opened_panel_covers_it(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::tests::support::Browser;
+        let browser = Browser::open_with(cx, |host| host.enable_page_slots());
+        let visual = gpui::VisualTestContext::from_window(browser.handle.into(), cx);
+        visual.simulate_resize(gpui::size(gpui::px(1150.0), gpui::px(820.0)));
+        visual.simulate_scale_factor_change(1.0);
+        browser.new_tab(cx, "https://example.com/");
+        let page = |cx: &mut TestAppContext| {
+            browser.redraw(cx);
+            cx.run_until_parked();
+            browser.redraw(cx);
+            browser.host.measured_page_slots()[0].1
+        };
+        let resize = |cx: &mut TestAppContext, edge: DockEdge, size: f32| {
+            let window = browser.window.clone();
+            let op = DockOp::Resize { edge, size };
+            browser.act(cx, Action::Dock { window, op });
+        };
+        let bare = page(cx);
+        let strip = f64::from(PUSHED_STRIP);
+        for edge in [DockEdge::Left, DockEdge::Right] {
+            let handle = cx.update(|cx| {
+                let panel = DockPanel {
+                    id: "p.rail".into(),
+                    title: "Rail".into(),
+                    owner: "plugin:p".into(),
+                    header: false,
+                    float: true,
+                    for_window: None,
+                    view: cx.new(|_| Blank).into(),
+                };
+                chrome_slots::register_dock_panel(edge, panel, cx)
+            });
+            resize(cx, edge, PUSHED_STRIP);
+            let beside = page(cx);
+            let left = if edge == DockEdge::Left { strip } else { 0.0 };
+            assert_eq!(
+                (beside.x, beside.width),
+                (bare.x + left, bare.width - strip),
+                "{edge:?}: the strip pushes the page"
+            );
+            assert!(browser.host.measured_page_holes().is_empty(), "{edge:?}");
+
+            resize(cx, edge, PUSHED_STRIP + 300.0);
+            assert_eq!(page(cx), beside, "{edge:?}: the opened panel moves nothing");
+            let holes = browser.host.measured_page_holes();
+            let covered = holes
+                .iter()
+                .map(|hole| {
+                    let from = hole.frame.x.max(beside.x);
+                    let to = (hole.frame.x + hole.frame.width).min(beside.x + beside.width);
+                    to - from
+                })
+                .fold(0.0, f64::max);
+            assert!((covered - 300.0).abs() <= 1.0, "{edge:?}: {holes:?}");
+            assert!(cx.update(|cx| handle.dispose(cx)));
+            assert_eq!(
+                page(cx),
+                bare,
+                "{edge:?}: a closed dock gives the room back"
+            );
+        }
     }
 
     struct Blank;

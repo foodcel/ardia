@@ -82,6 +82,9 @@ pub struct ChromeLayout {
     pub first_row_top: f32,
     pub card: Rect,
     pub unreserved_card: Rect,
+    /// Room under the toolbar the floating dock rails' strips take from the page, in
+    /// `DockEdge::ALL` order.
+    pub(crate) page_inset: [f32; 4],
     pub(crate) held: HeldPageSpans,
     pub toolbar_place: ToolbarPlace,
     pub toolbar: f32,
@@ -105,12 +108,29 @@ pub const DOCK_ROOM_SHARE: f32 = 0.6;
 
 impl ChromeLayout {
     pub fn page(&self) -> Rect {
+        let [left, right, top, bottom] = self.page_inset;
+        let area = self.page_area();
+        Rect::new(
+            area.x + left,
+            area.y + top,
+            (area.w - left - right).max(0.0),
+            (area.h - top - bottom).max(0.0),
+        )
+    }
+
+    /// The page and the floating dock rails' strips beside it.
+    pub(crate) fn page_area(&self) -> Rect {
         Rect::new(
             self.card.x,
             self.card.y + self.toolbar,
             self.card.w,
             (self.card.h - self.toolbar).max(0.0),
         )
+    }
+
+    pub(crate) fn inset_page(&mut self, inset: [f32; 4]) {
+        self.page_inset = inset;
+        self.held.reserve_docks(0.0, |_| [inset[0], inset[1]]);
     }
 
     pub(crate) fn reserve_side_panel_room(&mut self, room: f32) {
@@ -456,6 +476,7 @@ fn docked_layout(input: LayoutInput, morph: FloatMorph) -> ChromeLayout {
             first_row_top,
             card,
             unreserved_card: card,
+            page_inset: [0.0; 4],
             held: HeldPageSpans::new(card, card.w),
             toolbar_place,
             toolbar,
@@ -566,6 +587,7 @@ fn docked_layout(input: LayoutInput, morph: FloatMorph) -> ChromeLayout {
         first_row_top,
         card,
         unreserved_card: card,
+        page_inset: [0.0; 4],
         held: HeldPageSpans::new(card, (width - 2.0 * inset).max(0.0)),
         toolbar_place,
         toolbar,

@@ -2052,6 +2052,8 @@ pub fn toolbar(c: &Chrome, card: Rect, collapsed_height: Option<f32>) -> AnyElem
     };
     let page = c.layout.page();
     let panes = crate::content::split_view::visible_pane_rects(c, split, page);
+    // The outer bars also span the strips of the floating dock rails beside the page.
+    let [strip_left, strip_right, ..] = c.layout.page_inset;
     let lead = panes
         .iter()
         .filter(|(_, rect)| rect.y <= 0.5)
@@ -2067,12 +2069,15 @@ pub fn toolbar(c: &Chrome, card: Rect, collapsed_height: Option<f32>) -> AnyElem
                 .filter(|(_, rect)| rect.y <= 0.5)
                 .filter_map(|(id, rect)| {
                     let tab = c.state.tab(id.as_str())?;
+                    let (first, last) = (rect.x <= 0.5, rect.right() >= page.w - 0.5);
                     Some(pane_bar(
                         c,
                         PaneBar {
                             tab: Some(tab),
-                            left: rect.x,
-                            width: rect.w,
+                            left: rect.x + if first { 0.0 } else { strip_left },
+                            width: rect.w
+                                + if first { strip_left } else { 0.0 }
+                                + if last { strip_right } else { 0.0 },
                             row: if lead.as_ref() == Some(&id) {
                                 PaneRow::Leading
                             } else {

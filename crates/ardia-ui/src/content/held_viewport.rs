@@ -323,7 +323,10 @@ impl BrowserWindowView {
         if let Some(h) = held {
             let sp = active.and_then(|t| self.state.split_of(t.as_str()));
             let (g, r) = (layout.frame.split_gap, Raster::new(sc));
-            layout.card = quantize_held_card(layout.card, h, sp.map(std::sync::Arc::as_ref), g, r);
+            let page = quantize_held_card(layout.page(), h, sp.map(std::sync::Arc::as_ref), g, r);
+            let [left, right, ..] = layout.page_inset;
+            layout.card.x = page.x - left;
+            layout.card.w = page.w + left + right;
         } else if self.dock.running(now) && layout.layout != EffectiveLayout::TopStrip {
             let r = Raster::new(sc);
             let card = &mut layout.card;
