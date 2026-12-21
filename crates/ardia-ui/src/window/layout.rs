@@ -108,10 +108,13 @@ impl ChromeLayout {
         let Some(strip) = self.strip else {
             return self;
         };
-        let lower = |rect: Rect| Rect {
-            y: rect.y.max(strip.bottom()) + row,
-            h: (rect.h - row).max(0.0),
-            ..rect
+        let lower = |rect: Rect| {
+            let y = rect.y.max(strip.bottom() + row);
+            Rect {
+                y,
+                h: (rect.bottom() - y).max(0.0),
+                ..rect
+            }
         };
         Self {
             card: lower(self.card),
@@ -790,6 +793,20 @@ mod tests {
 
     fn overlaps(a: Rect, b: Rect) -> bool {
         a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom()
+    }
+
+    #[test]
+    fn the_stack_row_lowers_the_card_top_but_never_its_bottom() {
+        let laid = chrome_layout(input(EffectiveLayout::TopStrip, 9.0));
+        let strip = laid.strip.expect("a top strip");
+        for lift in [0.0, 20.0, strip.bottom()] {
+            let mut sliding = laid;
+            sliding.card.y -= lift;
+            sliding.card.h += lift;
+            let lowered = sliding.with_stack_row(42.0);
+            assert_eq!(lowered.card.y, strip.bottom() + 42.0);
+            assert_eq!(lowered.card.bottom(), sliding.card.bottom());
+        }
     }
 
     #[test]

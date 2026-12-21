@@ -631,9 +631,14 @@ fn press_handlers_in(
     let in_folder = ardia_state::groups::innermost_group_of(&c.state.groups, tab.id.as_str())
         .is_some_and(|inner| ardia_state::groups::depth(&c.state.groups, inner.as_str()) > 0);
     let drop_window = c.window.id.clone();
-    let drag_window = c.window.id.clone();
+    let stack_group = stack_group_of(c, &tab.id);
+    let drag_window = if stack_group.is_some() {
+        crate::sidebar::strip_drag::stack_key(&c.window.id)
+    } else {
+        c.window.id.clone()
+    };
     let drag_split_members = split_members.clone();
-    let ghost_window_id = c.window.id.clone();
+    let ghost_window_id = drag_window.clone();
     let defer_pick = crate::sidebar::tab_row::shows_another_split(c, &tab.id);
     let deferred_pick = {
         let emit = c.emit.clone();
@@ -787,6 +792,12 @@ fn press_handlers_in(
         if dock_commit(&dock_key, &drop_emit, window, cx) {
             return;
         }
+        if stack_group
+            .as_ref()
+            .is_some_and(|group| stack_commit(&drop_window, group, &drop_emit, window, cx))
+        {
+            return;
+        }
         if local_commit(&drop_window, &drop_emit, window, cx) {
             return;
         }
@@ -844,6 +855,60 @@ fn local_commit(
     let Some(drop) = crate::sidebar::strip_drag::take_local_drop(window_id, now) else {
         return false;
     };
+    commit_local_drop(drop, window_id, emit, window, cx)
+}
+
+fn stack_commit(
+    window_id: &WindowId,
+    group: &GroupId,
+    emit: &crate::msg::Emit,
+    window: &mut gpui::Window,
+    cx: &mut gpui::App,
+) -> bool {
+    let now = crate::sidebar::motion_clock::now();
+    let key = crate::sidebar::strip_drag::stack_key(window_id);
+    let Some(drop) = crate::sidebar::strip_drag::take_local_drop(&key, now) else {
+        return false;
+    };
+    let crate::sidebar::strip_drag::StripSpot::Move(to) = drop.spot else {
+        return commit_local_drop(drop, window_id, emit, window, cx);
+    };
+    if drop.from != Some(to) {
+        emit.send(
+            Msg::DropTab {
+                before: stack_drop_before(&drop.slots, drop.from, to),
+                tab: drop.tab,
+                group: Some(group.clone()),
+                pin: Some(false),
+            },
+            window,
+            cx,
+        );
+    }
+    window.refresh();
+    true
+}
+
+fn stack_drop_before(
+    slots: &[crate::sidebar::strip_drag::StripSlot],
+    from: Option<usize>,
+    to: usize,
+) -> Option<TabId> {
+    slots
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| Some(*i) != from)
+        .nth(to)
+        .and_then(|(_, slot)| slot.tabs.first().cloned())
+}
+
+fn commit_local_drop(
+    drop: crate::sidebar::strip_drag::LocalDrop,
+    window_id: &WindowId,
+    emit: &crate::msg::Emit,
+    window: &mut gpui::Window,
+    cx: &mut gpui::App,
+) -> bool {
     let in_multi_split = drop.from_split.len() > 1;
     match drop.spot {
         crate::sidebar::strip_drag::StripSpot::Move(to) => {
@@ -3318,16 +3383,12 @@ pub(crate) fn slot_outer_span(entry: &Entry, slot: &Slot) -> (f32, f32) {
     }
 }
 
-fn strip_group_width(state: &ardia_state::BrowserState, id: &GroupId) -> f32 {
+fn strip_group_width(state: &ardia_state::BrowserState, id: &GroupId, stacked: bool) -> f32 {
     group_chip_width(
         group_chip_frame(),
         measured(&group_name(state, id), type_size::small()),
         GROUP_TITLE_MAX,
-    ) + if state.settings.two_level_tab_stacks {
-        STACK_COUNT_ROOM
-    } else {
-        0.0
-    }
+    ) + if stacked { STACK_COUNT_ROOM } else { 0.0 }
 }
 
 #[derive(Debug)]
@@ -3340,7 +3401,7 @@ pub(super) struct StripRows {
 impl StripRows {
     fn new(c: &Chrome) -> Self {
         let entries = strip_entries(c.state, c.window.id.as_str());
-        let (entries, stacks) = if c.state.settings.two_level_tab_stacks {
+        let (entries, stacks) = if stacks_shown(c.state, c.window.id.as_str()) {
             stack_rows(entries)
         } else {
             (entries, Vec::new())
@@ -3375,10 +3436,11 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
     } else {
         title_needs(c.state, window_id).into_iter().collect()
     };
-    let active = c
+    let focused = c
         .active
         .map(|t| t.id.clone())
         .unwrap_or_else(|| TabId::new(""));
+    let active = row_active(&rows.stacks, &focused);
     let mut probes: Vec<(String, f32)> = Vec::new();
     for e in entries {
         if let Entry::Group { id, members, .. } = e {
@@ -3390,7 +3452,8 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
             }
         }
     }
-    let group_chip = |id: &GroupId| strip_group_width(c.state, id);
+    let stacked = !rows.stacks.is_empty();
+    let group_chip = |id: &GroupId| strip_group_width(c.state, id, stacked);
     let folder_chip = |id: &GroupId| folder_chip_width(c, id);
     let room_for_new_tab = new_tab_room(c.state.settings.show_tab_menu_button);
     let flare = if frame.floating { 0.0 } else { FLARE };
@@ -3528,10 +3591,10 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
     let span = layout
         .slots
         .iter()
-        .find(|s| s.tabs.contains(&active))
+        .find(|s| s.tabs.contains(&focused))
         .map(|slot| {
             let whole = (dock_span(dock) + slot.left, slot.width);
-            if slot.tabs.len() < 2 {
+            if slot.tabs.len() < 2 || active != focused {
                 return whole;
             }
             let slot_spans: Vec<crate::sidebar::strip_modes::SlotSpan> = layout
@@ -3571,7 +3634,7 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
     if let Some(x) = home {
         glide(x, false);
     } else {
-        let reason = reveal_reason(revealed.as_ref(), &active, span, viewport, now);
+        let reason = reveal_reason(revealed.as_ref(), &focused, span, viewport, now);
         keep_until = match reason {
             Some(RevealReason::Selected | RevealReason::LayoutMoved) => {
                 Some(now + KEEP_REVEALING_WINDOW)
@@ -3599,7 +3662,7 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
     SCROLLS.with(|s| {
         if let Some(entry) = s.borrow_mut().get_mut(&c.window.id) {
             entry.1 = Some(Revealed {
-                tab: active.clone(),
+                tab: focused.clone(),
                 span: span.unwrap_or_default(),
                 viewport,
                 shown,
@@ -3719,6 +3782,7 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
         strip_bottom,
         reduced_motion: still,
         default_width: layout.widths.chip,
+        stacked,
     };
     if crate::sidebar::strip_drag::active(&c.window.id) {
         crate::sidebar::strip_drag::note_strip(
@@ -3843,7 +3907,7 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
         (widths, m.resizing(now))
     });
     let drawn = snapped_widths(&gliding);
-    let active_tab_id = c.active.map(|t| &t.id);
+    let active_tab_id = c.active.map(|t| &t.id).filter(|id| **id == active);
     let mut active_strip_span: Option<(f32, f32, Option<GroupId>)> = None;
     let mut active_group_at: Option<f32> = None;
     let drawn_bounds: Vec<(f32, f32)> = {
@@ -4041,7 +4105,7 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
                             .stacks
                             .iter()
                             .find(|(group, _)| group == id)
-                            .map(|stack| stack_chip(c, stack, &active)),
+                            .map(|stack| stack_chip(c, stack, &focused)),
                     },
                     &ctx,
                     &measures,
@@ -4466,20 +4530,163 @@ pub fn tab_strip(c: &Chrome, rect: Rect) -> AnyElement {
         .into_any_element()
 }
 
-pub fn stack_row_shown(state: &ardia_state::BrowserState, window: &str) -> bool {
+fn stack_group_of(c: &Chrome, tab: &TabId) -> Option<GroupId> {
+    let active = &c.active?.id;
+    if !stack_row_shown(c.state, c.window.id.as_str()) {
+        return None;
+    }
+    let rows = c.sections.strip.get_or_init(|| Arc::new(StripRows::new(c)));
+    rows.stacks
+        .iter()
+        .find(|(_, tabs)| tabs.contains(active) && tabs.contains(tab))
+        .map(|(group, _)| group.clone())
+}
+
+pub fn stacks_shown(state: &ardia_state::BrowserState, window: &str) -> bool {
     state.settings.two_level_tab_stacks
         && state.effective_layout(window) == ardia_state::model::EffectiveLayout::TopStrip
+        && !state.auto_hides_tabs(window)
+        && state.window(window).is_some_and(|w| !w.is_full_screen())
+}
+
+pub fn stack_row_shown(state: &ardia_state::BrowserState, window: &str) -> bool {
+    stacks_shown(state, window)
         && state.active_tab(window).is_some_and(|tab| {
             tab.pin.is_none()
                 && ardia_state::groups::innermost_group_of(&state.groups, tab.id.as_str()).is_some()
         })
 }
 
+thread_local! {
+    static STACK_SCROLL: RefCell<HashMap<WindowId, (f32, TabId)>> = RefCell::new(HashMap::new());
+}
+
+fn stack_scroll(
+    window: &WindowId,
+    focused: &TabId,
+    reveal: (f32, f32),
+    viewport: f32,
+    max: f32,
+) -> f32 {
+    STACK_SCROLL.with(|s| {
+        let mut s = s.borrow_mut();
+        let entry = s.entry(window.clone()).or_insert((0.0, TabId::new("")));
+        if &entry.1 != focused {
+            entry.1 = focused.clone();
+            entry.0 = reveal_offset(reveal.0, reveal.1, entry.0, viewport, GAP).unwrap_or(entry.0);
+        }
+        entry.0 = entry.0.clamp(0.0, max);
+        entry.0
+    })
+}
+
+fn scroll_stack(window: &WindowId, by: f32, max: f32) {
+    STACK_SCROLL.with(|s| {
+        if let Some(entry) = s.borrow_mut().get_mut(window) {
+            entry.0 = (entry.0 + by).clamp(0.0, max);
+        }
+    });
+}
+
 pub fn stack_row(c: &Chrome, rect: Rect) -> Option<AnyElement> {
     let rows = c.sections.strip.get_or_init(|| Arc::new(StripRows::new(c)));
-    let (group, tabs) = active_stack(&rows.stacks, &c.active?.id)?;
+    let focused = c.active?.id.clone();
+    let (group, tabs) = active_stack(&rows.stacks, &focused)?;
+    let now = crate::sidebar::motion_clock::now();
+    let key = crate::sidebar::strip_drag::stack_key(&c.window.id);
+    let entries: Vec<Entry> = tabs
+        .iter()
+        .map(|id| Entry::Member(Member::Tab(id.clone())))
+        .collect();
+    let needs: HashSet<TabId> = title_needs(c.state, c.window.id.as_str())
+        .into_iter()
+        .collect();
     let room = new_tab_room(false);
-    let width = stack_chip_width(rect.w - FLARE * 2.0 - room - GAP, tabs.len());
+    let row_width = (rect.w - FLARE * 2.0).max(0.0);
+    let no_chip = |_: &GroupId| 0.0;
+    let needs_title = |id: &TabId| needs.contains(id);
+    let measures = Measures {
+        group_chip: &no_chip,
+        folder_chip: &no_chip,
+        needs_title: &needs_title,
+        new_tab_room: room,
+    };
+    let fit = if crate::sidebar::strip_modes::list_mode(c.state, c.window.id.as_str())
+        == ardia_state::settings::TabStripMode::Classic
+    {
+        strip_fit(&entries, &focused, row_width, &measures)
+    } else {
+        crate::sidebar::strip_modes::EVEN_FIT
+    };
+    let layout = layout_strip(&entries, &focused, row_width, &measures, fit, None);
+    let pinned = new_tab_pinned(
+        layout.widths.chip,
+        layout.tabs_end,
+        row_width,
+        layout.tabs_shrink,
+        room,
+    );
+    let viewport = if pinned {
+        (row_width - room - GAP).max(0.0)
+    } else {
+        row_width
+    };
+    let max = (layout.tabs_end - viewport).max(0.0);
+    let reveal = layout
+        .slots
+        .iter()
+        .find(|s| s.tabs.contains(&focused))
+        .map_or((0.0, 0.0), |s| (s.left, s.width));
+    let scrolled = stack_scroll(&c.window.id, &focused, reveal, viewport, max);
+    let still = strip_still();
+    if !crate::sidebar::strip_drag::active(&key) {
+        let slots: Vec<crate::sidebar::strip_drag::StripSlot> = layout
+            .slots
+            .iter()
+            .map(|s| {
+                let id = s.tabs.first().cloned().unwrap_or_else(|| TabId::new(""));
+                crate::sidebar::strip_drag::StripSlot {
+                    key: id.to_string(),
+                    left: s.left,
+                    width: s.width,
+                    tabs: s.tabs.clone(),
+                    kind: crate::sidebar::strip_drag::SlotKind::Tab(id),
+                }
+            })
+            .collect();
+        let snapshot = crate::sidebar::strip_drag::StripSnapshot {
+            origin_x: rect.x + FLARE - scrolled,
+            strip_top: rect.y,
+            strip_bottom: rect.y + rect.h,
+            hold_groups: false,
+            reduced_motion: still,
+            default_width: layout.widths.chip,
+            slots,
+        };
+        crate::sidebar::strip_drag::defer_strip(&key, move || snapshot);
+    }
+    let hidden = crate::sidebar::strip_drag::local_hidden_slot(&key);
+    let moving = crate::sidebar::strip_drag::local_moving(&key, now);
+    let chips = layout.slots.iter().enumerate().filter_map(|(index, slot)| {
+        let tab = c.state.tab(slot.tabs.first()?.as_str())?;
+        let held = crate::sidebar::strip_drag::held_offset(&key, index);
+        let offset =
+            held.unwrap_or_else(|| crate::sidebar::strip_drag::slot_offset(&key, index, now));
+        let chip = div()
+            .absolute()
+            .top_0()
+            .left(px(FLARE + slot.left - scrolled + offset))
+            .when(held.is_none() && hidden == Some(index), |this| {
+                this.opacity(0.0)
+            })
+            .child(tab_chip(c, tab, slot.width))
+            .into_any_element();
+        Some(if held.is_some() {
+            gpui::deferred(chip).with_priority(1).into_any_element()
+        } else {
+            chip
+        })
+    });
     let p = c.p;
     let new_tab = {
         let emit = c.emit.clone();
@@ -4503,26 +4710,74 @@ pub fn stack_row(c: &Chrome, rect: Rect) -> Option<AnyElement> {
                 .on_click(move |_, w, cx| emit.send(Msg::NewTabInGroup(group.clone()), w, cx)),
         )
     };
+    let new_tab_left = if pinned {
+        row_width - room
+    } else {
+        layout.tabs_end + GAP
+    };
+    let wheel_window = c.window.id.clone();
+    let move_key = key.clone();
+    let drop_window = c.window.id.clone();
+    let drop_group = group.clone();
+    let drop_emit = c.emit.clone();
     Some(
         div()
             .id("strip-stack-row")
             .debug_selector(|| "strip-stack-row".into())
             .place_at(rect)
-            .overflow_hidden()
-            .flex()
-            .gap(px(GAP))
-            .pl(px(FLARE))
-            .children(tabs.iter().filter_map(|id| {
-                let tab = c.state.tab(id.as_str())?;
-                Some(div().flex_none().child(tab_chip(c, tab, width)))
-            }))
-            .child(new_tab)
+            .child(crate::sidebar::strip_motion::frame_driver(moving))
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w(px(viewport + FLARE * 2.0))
+                    .h(px(rect.h))
+                    .overflow_hidden()
+                    .children(chips),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "strip-stack-new-tab".into())
+                    .absolute()
+                    .top_0()
+                    .left(px(FLARE + new_tab_left))
+                    .child(new_tab),
+            )
+            .on_scroll_wheel(move |event, window, _| {
+                let delta = event.delta.pixel_delta(px(16.0));
+                let by = if delta.x.abs() > delta.y.abs() {
+                    -delta.x
+                } else {
+                    -delta.y
+                };
+                scroll_stack(&wheel_window, crate::scale::points(by), max);
+                window.refresh();
+            })
+            .on_drag_move(move |event: &gpui::DragMoveEvent<TabDrag>, w, cx| {
+                let at = crate::scale::logical_point(event.event.position);
+                let (changed, hold) = crate::sidebar::strip_drag::local_moved(
+                    &move_key,
+                    at,
+                    crate::sidebar::motion_clock::now(),
+                );
+                if changed {
+                    w.refresh();
+                }
+                if let Some(after) = hold {
+                    retarget_local_later(move_key.clone(), after, w, cx);
+                }
+            })
+            .on_drop(move |_: &TabDrag, window, cx| {
+                stack_commit(&drop_window, &drop_group, &drop_emit, window, cx);
+            })
             .into_any_element(),
     )
 }
 
 pub fn forget_window(window: &WindowId) {
     SCROLLS.with(|s| s.borrow_mut().remove(window));
+    STACK_SCROLL.with(|s| s.borrow_mut().remove(window));
     MEASURED.with(|m| m.borrow_mut().forget_window(window));
     peek::forget(window);
     crate::sidebar::strip_motion::forget(window);
@@ -4534,6 +4789,24 @@ pub fn forget_window(window: &WindowId) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_second_row_drop_lands_before_the_tab_now_in_that_spot() {
+        let slots: Vec<crate::sidebar::strip_drag::StripSlot> = ["a", "b", "c"]
+            .iter()
+            .map(|id| crate::sidebar::strip_drag::StripSlot {
+                key: (*id).to_owned(),
+                left: 0.0,
+                width: 0.0,
+                tabs: vec![TabId::new(*id)],
+                kind: crate::sidebar::strip_drag::SlotKind::Tab(TabId::new(*id)),
+            })
+            .collect();
+        assert_eq!(stack_drop_before(&slots, Some(0), 0), Some(TabId::new("b")));
+        assert_eq!(stack_drop_before(&slots, Some(0), 1), Some(TabId::new("c")));
+        assert_eq!(stack_drop_before(&slots, Some(0), 2), None);
+        assert_eq!(stack_drop_before(&slots, Some(2), 0), Some(TabId::new("a")));
+    }
 
     #[test]
     fn pinned_buttons_leave_a_fade_until_the_last_tab_is_visible() {

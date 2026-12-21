@@ -62,6 +62,7 @@ pub struct StripSlot {
 #[derive(Clone, Debug, PartialEq)]
 pub struct StripSnapshot {
     pub origin_x: f32,
+    pub strip_top: f32,
     pub strip_bottom: f32,
     pub hold_groups: bool,
     pub reduced_motion: bool,
@@ -128,6 +129,7 @@ pub struct LocalDrag {
     pub reduced_motion: bool,
     pub slots: Vec<StripSlot>,
     pub origin_x: f32,
+    pub strip_top: f32,
     pub strip_bottom: f32,
     shifts: Vec<Slide>,
     rest: Option<HoldRest>,
@@ -263,6 +265,7 @@ pub fn note_strip(window: &WindowId, snapshot: StripSnapshot) {
     with(|c| {
         if let Some(local) = c.locals.get_mut(window) {
             local.origin_x = snapshot.origin_x;
+            local.strip_top = snapshot.strip_top;
             local.strip_bottom = snapshot.strip_bottom;
             local.hold_groups = snapshot.hold_groups;
             local.reduced_motion = snapshot.reduced_motion;
@@ -341,6 +344,7 @@ pub fn begin_local(
                 reduced_motion: snapshot.reduced_motion,
                 slots: snapshot.slots,
                 origin_x: snapshot.origin_x,
+                strip_top: snapshot.strip_top,
                 strip_bottom: snapshot.strip_bottom,
                 shifts,
                 rest: None,
@@ -353,6 +357,10 @@ pub fn begin_local(
 
 pub fn local_dragged(window: &WindowId) -> Option<TabId> {
     with(|c| c.locals.get(window).map(|d| d.tab.clone()))
+}
+
+pub fn stack_key(window: &WindowId) -> WindowId {
+    WindowId::new(format!("{}#stack", window.as_str()))
 }
 
 pub fn local_hidden_slot(window: &WindowId) -> Option<usize> {
@@ -605,7 +613,8 @@ fn update_local(
     let before_lifted = drag.lifted;
     let before_x = drag.pointer.0;
     drag.pointer = pointer;
-    let lifted = pointer.1 > drag.strip_bottom + STRIP_LIFT_SLOP;
+    let lifted = pointer.1 > drag.strip_bottom + STRIP_LIFT_SLOP
+        || pointer.1 < drag.strip_top - STRIP_LIFT_SLOP;
     drag.lifted = lifted;
     let mut hold: Option<Duration> = None;
 
@@ -1064,6 +1073,7 @@ mod tests {
     fn tab_snapshot(ids: &[&str], hold_groups: bool) -> StripSnapshot {
         StripSnapshot {
             origin_x: 100.0,
+            strip_top: f32::NEG_INFINITY,
             strip_bottom: STRIP_HEIGHT,
             hold_groups,
             reduced_motion: false,
@@ -1182,6 +1192,22 @@ mod tests {
         local_moved(&w, (290., 20.), now);
         assert_eq!(take_local_drop(&w, now).unwrap().spot, StripSpot::Move(2));
         assert!(!active(&w));
+        forget_window(&w);
+    }
+
+    #[test]
+    fn a_second_row_drag_lifts_above_its_row_and_stays_held_inside_it() {
+        let mut snap = tab_snapshot(&["a", "b", "c"], false);
+        snap.strip_top = STRIP_HEIGHT;
+        snap.strip_bottom = STRIP_HEIGHT * 2.0;
+        let (w, now) = start_local("second-row", snap);
+        local_moved(&w, (160.0, STRIP_HEIGHT + 20.0), now);
+        assert!(held_in_strip(&w));
+        local_moved(&w, (160.0, STRIP_HEIGHT - STRIP_LIFT_SLOP - 1.0), now);
+        assert!(!held_in_strip(&w));
+        assert_eq!(local_hidden_slot(&w), Some(0));
+        local_moved(&w, (160.0, STRIP_HEIGHT * 2.0 - 2.0), now);
+        assert!(held_in_strip(&w));
         forget_window(&w);
     }
 

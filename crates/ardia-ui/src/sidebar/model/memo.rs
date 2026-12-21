@@ -79,7 +79,7 @@ pub fn shared_sections_for(
                 groups: Arc::clone(&state.groups),
                 splits: Arc::clone(&state.splits),
                 hides_empty_cards: state.new_tab_opens_bar(),
-                stacks: state.settings.two_level_tab_stacks,
+                stacks: crate::sidebar::tab_strip::stacks_shown(state, view.id.as_str()),
                 sections: Rc::clone(&sections),
             },
         );
@@ -114,7 +114,7 @@ impl SectionsMemo {
             && Arc::ptr_eq(&self.groups, &state.groups)
             && Arc::ptr_eq(&self.splits, &state.splits)
             && self.hides_empty_cards == state.new_tab_opens_bar()
-            && self.stacks == state.settings.two_level_tab_stacks
+            && self.stacks == crate::sidebar::tab_strip::stacks_shown(state, view.id.as_str())
             && self.refresh_tabs(state, shows)
     }
 

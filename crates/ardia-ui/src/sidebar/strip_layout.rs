@@ -265,7 +265,7 @@ pub fn stack_rows(entries: Vec<Entry>) -> (Vec<Entry>, Vec<Stack>) {
                 Entry::Group {
                     id,
                     collapsed: true,
-                    members: Vec::new(),
+                    members,
                 }
             }
             other => other,
@@ -278,9 +278,12 @@ pub fn active_stack<'a>(stacks: &'a [Stack], active: &TabId) -> Option<&'a Stack
     stacks.iter().find(|(_, tabs)| tabs.contains(active))
 }
 
-pub fn stack_chip_width(room: f32, count: usize) -> f32 {
-    let count = count.max(1) as f32;
-    ((room - GAP * (count - 1.0)) / count).clamp(COMPACT_CHIP, MAX_CHIP)
+pub fn row_active(stacks: &[Stack], focused: &TabId) -> TabId {
+    if active_stack(stacks, focused).is_some() {
+        TabId::new("")
+    } else {
+        focused.clone()
+    }
 }
 
 pub fn needing_titles(icons: &[(TabId, String)]) -> Vec<TabId> {
@@ -981,17 +984,29 @@ mod tests {
         ];
         let (row, stacks) = stack_rows(entries.clone());
         assert_eq!(row[0], entries[0]);
-        assert_eq!(
-            row[1],
-            Entry::Group {
-                id: GroupId::new("video"),
-                collapsed: true,
-                members: Vec::new(),
-            }
-        );
         assert!(
-            matches!(&row[2], Entry::Group { collapsed: true, members, .. } if members.is_empty())
+            matches!(&row[1], Entry::Group { collapsed: true, members, .. } if members.len() == 2)
         );
+        assert!(matches!(
+            &row[2],
+            Entry::Group {
+                collapsed: true,
+                ..
+            }
+        ));
+        let measures = Measures {
+            group_chip: &chip,
+            folder_chip: &chip,
+            needs_title: &none,
+            new_tab_room: NEW_TAB_ROOM,
+        };
+        let focused = t("v3");
+        let active = row_active(&stacks, &focused);
+        assert_eq!(active, t(""));
+        assert_eq!(row_active(&stacks, &t("loose")), t("loose"));
+        let layout = layout_strip(&row, &active, 1400.0, &measures, Fit::default(), None);
+        assert_eq!(layout.slots[1].tabs, vec![t("v1"), t("v2"), t("v3")]);
+        assert_eq!(layout.slots[1].width, chip(&GroupId::new("video")));
         assert_eq!(
             stacks[0],
             (GroupId::new("video"), vec![t("v1"), t("v2"), t("v3")])
@@ -1005,14 +1020,6 @@ mod tests {
             Some(&GroupId::new("shop"))
         );
         assert_eq!(active_stack(&stacks, &t("loose")), None);
-    }
-
-    #[test]
-    fn second_row_tabs_share_the_row_within_the_strip_chip_limits() {
-        assert_eq!(stack_chip_width(2000.0, 4), MAX_CHIP);
-        assert_eq!(stack_chip_width(400.0 + 3.0 * GAP, 4), 100.0);
-        assert_eq!(stack_chip_width(100.0, 40), COMPACT_CHIP);
-        assert_eq!(stack_chip_width(500.0, 0), MAX_CHIP);
     }
 
     #[test]

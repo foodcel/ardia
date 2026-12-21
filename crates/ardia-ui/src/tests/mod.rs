@@ -190,6 +190,7 @@ mod strip_peek_downloads;
 mod strip_peek_split;
 mod strip_reflow;
 mod strip_reveal;
+mod strip_stacks;
 mod strip_telemetry;
 pub(crate) mod support;
 mod swipe_list_dismiss;

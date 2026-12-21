@@ -7,6 +7,7 @@ pub(super) struct DragGeometry {
     pub(super) strip_bottom: f32,
     pub(super) reduced_motion: bool,
     pub(super) default_width: f32,
+    pub(super) stacked: bool,
 }
 
 impl DragGeometry {
@@ -42,7 +43,7 @@ impl DragGeometry {
                     }
                     Entry::Group { id, collapsed, .. } => SlotKind::Group {
                         id: id.clone(),
-                        chip_width: strip_group_width(state, id),
+                        chip_width: strip_group_width(state, id, self.stacked),
                         collapsed: *collapsed,
                     },
                     _ => return None,
@@ -59,6 +60,7 @@ impl DragGeometry {
 
         StripSnapshot {
             origin_x: self.origin_x,
+            strip_top: f32::NEG_INFINITY,
             strip_bottom: self.strip_bottom,
             hold_groups: state.settings.tab_hold == ardia_state::settings::TabHold::Group,
             reduced_motion: self.reduced_motion,
