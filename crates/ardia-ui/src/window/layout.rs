@@ -653,8 +653,9 @@ pub fn frame_drag_rects(
         }
         None => ((0.0, w), (0.0, w), true, true),
     };
-    let top_y = layout.card.y.clamp(0.0, h);
-    let bottom_y = layout.card.bottom().clamp(top_y, h);
+    let card = layout.unreserved_card;
+    let top_y = card.y.clamp(0.0, h);
+    let bottom_y = card.bottom().clamp(top_y, h);
     let side_h = (bottom_y - top_y).max(0.0);
     let mut out = Vec::with_capacity(4);
     if layout.strip.is_none() {
@@ -675,7 +676,7 @@ pub fn frame_drag_rects(
         ),
     );
     if has_left {
-        let left_w = layout.card.x.clamp(0.0, w);
+        let left_w = card.x.clamp(0.0, w);
         push_strip(
             &mut out,
             "window-frame-drag-left",
@@ -1650,6 +1651,23 @@ mod tests {
             assert!(!rects_overlap(strip.rect, layout.card));
             if let Some(top) = layout.strip {
                 assert!(!rects_overlap(strip.rect, top));
+            }
+        }
+    }
+
+    #[test]
+    fn frame_drag_strips_leave_dock_rails_to_the_docks() {
+        let mut layout = chrome_layout(input(EffectiveLayout::TopStrip, 8.0));
+        let (rails, _) = layout.reserve_docks_and_side_panels([440.0, 0.0, 120.0, 120.0], 0.0);
+        let strips = frame_drag_rects(&layout, false, false);
+        assert!(!strips.is_empty());
+        for rail in rails.into_iter().flatten() {
+            for strip in &strips {
+                assert!(
+                    !rects_overlap(strip.rect, rail),
+                    "{} covers a dock rail",
+                    strip.id
+                );
             }
         }
     }

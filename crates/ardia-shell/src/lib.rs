@@ -29,7 +29,7 @@ pub use runtime::{
     RuntimeStats, ShellRuntime, ViewFailure, ViewUpdate,
 };
 pub use snapshot::{Node, NodeKind, Snapshot};
-pub use style::{CompiledStyle, StyleCache, ThemePalette};
+pub use style::{CompiledStyle, StyleCache, ThemePalette, with_surface_ink};
 pub use view::{ShellView, ViewMetrics, ViewState};
 pub use widgets::{
     NativeWidget, NativeWidgetRegistry, STANDARD_WIDGETS, WidgetContext, WidgetEmitter,

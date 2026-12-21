@@ -1297,10 +1297,55 @@ pub const RADIUS_CORNERS: &[&str] = &["t", "r", "b", "l", "tl", "tr", "br", "bl"
 
 pub const SHADOW_SIZES: &[&str] = &["none", "2xs", "xs", "sm", "md", "lg", "xl", "2xl"];
 
+thread_local! {
+    static SURFACE_INK: std::cell::RefCell<Vec<Vec<(&'static str, Hsla)>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+struct SurfaceInkScope;
+
+impl Drop for SurfaceInkScope {
+    fn drop(&mut self) {
+        SURFACE_INK.with_borrow_mut(|stack| stack.pop());
+    }
+}
+
+pub fn with_surface_ink<R>(ink: Vec<(&'static str, Hsla)>, draw: impl FnOnce() -> R) -> R {
+    SURFACE_INK.with_borrow_mut(|stack| stack.push(ink));
+    let _scope = SurfaceInkScope;
+    draw()
+}
+
+pub fn surface_palette(palette: Arc<ThemePalette>) -> Arc<ThemePalette> {
+    SURFACE_INK.with_borrow(|stack| match stack.last() {
+        Some(ink) => {
+            let mut inked = (*palette).clone();
+            for (name, color) in ink {
+                inked.set(*name, *color);
+            }
+            Arc::new(inked)
+        }
+        None => palette,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use gpui::Fill;
+
+    #[test]
+    fn surface_ink_recolours_views_drawn_inside_it_and_only_those() {
+        let ink = hsla(0.0, 0.0, 0.1, 1.0);
+        let inside = with_surface_ink(vec![("foreground", ink)], || {
+            surface_palette(Arc::new(ThemePalette::dark())).get("foreground")
+        });
+        assert_eq!(inside, Some(ink));
+        assert_eq!(
+            surface_palette(Arc::new(ThemePalette::dark())).get("foreground"),
+            ThemePalette::dark().get("foreground")
+        );
+    }
 
     fn style(classes: &str) -> CompiledStyle {
         compile(classes, &ThemePalette::dark())

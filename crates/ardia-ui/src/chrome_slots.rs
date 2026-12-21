@@ -1384,6 +1384,58 @@ impl Element for Portal {
     }
 }
 
+pub fn inked(ink: Vec<(&'static str, gpui::Hsla)>, child: AnyElement) -> AnyElement {
+    Inked { ink, child }.into_any_element()
+}
+
+struct Inked {
+    ink: Vec<(&'static str, gpui::Hsla)>,
+    child: AnyElement,
+}
+
+impl Element for Inked {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let child = &mut self.child;
+        let layout =
+            ardia_shell::with_surface_ink(self.ink.clone(), || child.request_layout(window, cx));
+        (layout, ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        self.child.prepaint(window, cx);
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        _prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.child.paint(window, cx);
+    }
+}
+
 fn take_from_portal(name: Option<&str>) -> Option<AnyElement> {
     PORTALS.with_borrow_mut(|portals| match name {
         None => portals.last_mut().and_then(|frame| frame.inner.take()),

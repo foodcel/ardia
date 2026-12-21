@@ -174,7 +174,7 @@ impl ShellView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let started = Instant::now();
-        let palette = self.runtime.palette();
+        let palette = crate::style::surface_palette(self.runtime.palette());
         let sink = self.runtime.event_sink(self.view);
         let materializer = Materializer {
             snapshot,

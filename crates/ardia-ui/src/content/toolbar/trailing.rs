@@ -140,20 +140,24 @@ pub(super) fn leading(
                 .h_full()
                 .w(px(plan.field_left))
                 .overflow_hidden()
-                .child(chrome_slots::compose(
-                    SlotId::ToolbarLeading,
-                    window_id,
-                    tab.map(|t| t.id.as_str()),
-                    || {
-                        navigation(
-                            div()
-                                .relative()
-                                .flex_none()
-                                .w(px((plan.field_left - plan.leading_extra).max(0.)))
-                                .h(px(toolbar::row(c.state.settings.compact_toolbar).height)),
-                        )
-                        .into_any_element()
-                    },
+                .child(on_toolbar_ink(
+                    c,
+                    tab,
+                    chrome_slots::compose(
+                        SlotId::ToolbarLeading,
+                        window_id,
+                        tab.map(|t| t.id.as_str()),
+                        || {
+                            navigation(
+                                div()
+                                    .relative()
+                                    .flex_none()
+                                    .w(px((plan.field_left - plan.leading_extra).max(0.)))
+                                    .h(px(toolbar::row(c.state.settings.compact_toolbar).height)),
+                            )
+                            .into_any_element()
+                        },
+                    ),
                 )),
         )
     } else {
@@ -381,4 +385,19 @@ fn narrow_toolbar_uses_outer_padding_before_clipping_a_plugin_button() {
             width
         );
     }
+}
+
+fn on_toolbar_ink(c: &Chrome, tab: Option<&Tab>, slot: AnyElement) -> AnyElement {
+    let ink = crate::content::toolbar::ink_for(c, tab);
+    if ink.fill.is_none() {
+        return slot;
+    }
+    chrome_slots::inked(
+        vec![
+            ("foreground", ink.icon),
+            ("muted", ink.secondary),
+            ("surface-hover", ink.hover),
+        ],
+        slot,
+    )
 }

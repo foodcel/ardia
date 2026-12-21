@@ -4604,6 +4604,11 @@ impl BrowserWindowView {
             self.look.p.card,
             private,
         );
+        for host in crate::window::viewports::take_hosts(me) {
+            if host != cx.entity_id() {
+                window.invalidate_view_cache(host);
+            }
+        }
         let released_focus =
             self.release_detached_viewports(me, stock, &mut frame, root_replaced, window, cx);
         if released_focus {

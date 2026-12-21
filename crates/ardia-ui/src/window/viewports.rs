@@ -27,6 +27,7 @@ struct Mounts {
     duplicates: u64,
     foreign: u64,
     capped: u64,
+    hosts: HashSet<gpui::EntityId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -196,6 +197,25 @@ pub(crate) fn shown_rect(
         crate::scale::points(bounds.size.width),
         crate::scale::points(bounds.size.height),
     ))
+}
+
+/// The views that drew a live viewport in the last frame, forgotten until they draw one again.
+/// A view GPUI reuses from last frame doesn't rebuild its viewports, so its page would go
+/// unmeasured and the engine would hide it; the root makes these views draw again instead.
+pub(crate) fn take_hosts(window: gpui::WindowId) -> Vec<gpui::EntityId> {
+    MOUNTS.with_borrow_mut(|all| {
+        all.get_mut(&window)
+            .map(|mounts| mounts.hosts.drain().collect())
+            .unwrap_or_default()
+    })
+}
+
+fn note_host(window: gpui::WindowId, view: gpui::EntityId) {
+    MOUNTS.with_borrow_mut(|all| {
+        if let Some(mounts) = all.get_mut(&window) {
+            mounts.hosts.insert(view);
+        }
+    });
 }
 
 fn record_bounds(
@@ -479,6 +499,9 @@ impl Element for TabViewport {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
+        if self.live {
+            note_host(window.window_handle().window_id(), window.current_view());
+        }
         if self.live
             && record_bounds(
                 window.window_handle().window_id(),
