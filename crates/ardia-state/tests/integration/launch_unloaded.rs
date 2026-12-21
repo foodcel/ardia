@@ -382,7 +382,7 @@ fn a_held_launch_shows_no_saved_window_and_saves_every_one_back() {
     let restored = saved_from(&state, world.now + 120_000);
     assert_eq!(*restored.window_order, vec![window.clone(), second.clone()]);
     assert_eq!(pinned_urls(&restored, &window), ["https://pinned.test/"]);
-    for tab in tabs.iter().chain([&other]) {
+    for tab in tabs[1..].iter().chain([&other]) {
         assert_eq!(restored.tabs[tab].url, world.state.tabs[tab].url);
         assert_eq!(
             restored.tabs[tab].window_id,
@@ -421,4 +421,39 @@ fn a_held_launch_keeps_windows_its_saved_order_leaves_out() {
     let (state, _, _) = load_state(&data, held, world.now + 60_000);
     let restored = saved_from(&state, world.now + 120_000);
     assert_eq!(*restored.window_order, vec![window, unlisted]);
+}
+
+#[test]
+fn a_pin_unpinned_during_a_held_launch_stays_unpinned_after_restart() {
+    let (world, window, _) = browsing();
+    let text = serde_json::to_vec(&world.state.to_session_value()).expect("a session document");
+    let (_dir, data) = data_dir_with(&[(SESSION, &text)]);
+    let held = LoadOptions {
+        hold_saved_windows: true,
+        ..LoadOptions::default()
+    };
+    let (state, _, _) = load_state(&data, held, world.now + 60_000);
+    let mut during = World::from_state(state);
+    during.ids = ardia_state::ids::IdGen::with_launch("held-launch");
+    during.now = world.now + 90_000;
+    let opened = during.open();
+    let pins: Vec<TabId> = during.state.windows[&opened]
+        .tab_ids
+        .iter()
+        .filter(|t| during.state.tabs[*t].pin.is_some())
+        .cloned()
+        .collect();
+    assert_eq!(pins.len(), 1);
+    during.act(Action::PinTabs {
+        tabs: pins,
+        pin: None,
+    });
+    let restored = saved_from(&during.state, world.now + 120_000);
+    for listed in [&window, &opened] {
+        assert_eq!(
+            pinned_urls(&restored, listed),
+            Vec::<&str>::new(),
+            "{listed:?}"
+        );
+    }
 }

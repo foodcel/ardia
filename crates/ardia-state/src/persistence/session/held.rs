@@ -7,6 +7,7 @@ use crate::state::BrowserState;
 use crate::tabs::Tab;
 use crate::windows::BrowserWindow;
 use indexmap::IndexMap;
+use std::collections::HashSet;
 use std::sync::Arc;
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -67,6 +68,31 @@ impl HeldSession {
         Some(held)
     }
 
+    fn without_pins_of(&self, profiles: &HashSet<ProfileId>) -> Self {
+        let mut held = self.clone();
+        let pinned_groups: HashSet<GroupId> = held
+            .groups
+            .values()
+            .filter(|g| g.pinned && profiles.contains(&g.profile_id))
+            .map(|g| g.id.clone())
+            .collect();
+        let in_pinned_group: HashSet<TabId> = held
+            .groups
+            .values()
+            .filter(|g| pinned_groups.contains(&g.id))
+            .flat_map(|g| g.tab_ids.iter().cloned())
+            .collect();
+        held.tabs.retain(|id, t| {
+            !profiles.contains(&t.profile_id) || !(t.is_pinned() || in_pinned_group.contains(id))
+        });
+        held.groups.retain(|id, _| !pinned_groups.contains(id));
+        for w in held.windows.values_mut() {
+            w.tab_ids.retain(|t| held.tabs.contains_key(t));
+            w.active_tab_ids.retain(|_, t| held.tabs.contains_key(t));
+        }
+        held
+    }
+
     pub fn saved_windows(&self) -> impl Iterator<Item = &BrowserWindow> + Clone {
         self.window_order
             .iter()
@@ -99,11 +125,15 @@ impl BrowserState {
         };
         let (closed, _) = BrowserState::hydrate(data, now);
         let persisted = Arc::make_mut(&mut self.persisted);
+        let mut parked = HashSet::new();
         for (profile, pins) in &closed.persisted.parked_pins {
-            persisted
-                .parked_pins
-                .entry(profile.clone())
-                .or_insert_with(|| pins.clone());
+            if !persisted.parked_pins.contains_key(profile) {
+                persisted.parked_pins.insert(profile.clone(), pins.clone());
+                parked.insert(profile.clone());
+            }
+        }
+        if !parked.is_empty() {
+            persisted.held = Some(Arc::new(held.without_pins_of(&parked)));
         }
         self
     }
