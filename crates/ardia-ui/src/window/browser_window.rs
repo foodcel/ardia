@@ -6073,6 +6073,7 @@ impl BrowserWindowView {
                                 &self.window_id,
                                 &p,
                                 layout.frame.radius,
+                                layout.frame.split_gap,
                             )
                         }
                     },

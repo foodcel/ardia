@@ -16,7 +16,6 @@ use crate::window::layout::{ChromeLayout, Rect};
 use crate::window::place_at::PlaceAt;
 
 pub const HEADER: f32 = 28.0;
-pub const SPLITTER: f32 = 6.0;
 
 #[derive(Clone)]
 pub struct RailPlan {
@@ -144,8 +143,12 @@ fn dragged_size(edge: DockEdge, event: &DragMoveEvent<DockDrag>) -> f32 {
     crate::scale::points(extent)
 }
 
-fn splitter(edge: DockEdge, p: &Palette) -> AnyElement {
-    let thin = px(SPLITTER);
+/// The grab strip spans the gap between the rail and the page, centred on it, at the width of the
+/// sidebar's edge: the pages on either side are native windows that would swallow the press.
+fn splitter(edge: DockEdge, gap: f32, p: &Palette) -> AnyElement {
+    let thick = crate::window::layout::RESIZE_HANDLE;
+    let width = px(thick);
+    let out = px(-(gap.max(0.0) + thick) / 2.0);
     let base = crate::primitives::shapes::Divider::resize_handle(
         SharedString::from(format!("dock-splitter-{}", edge.as_str())),
         p,
@@ -156,26 +159,26 @@ fn splitter(edge: DockEdge, p: &Palette) -> AnyElement {
         DockEdge::Left => base
             .top_0()
             .bottom_0()
-            .right(-thin / 2.0)
-            .w(thin)
+            .right(out)
+            .w(width)
             .cursor_col_resize(),
         DockEdge::Right => base
             .top_0()
             .bottom_0()
-            .left(-thin / 2.0)
-            .w(thin)
+            .left(out)
+            .w(width)
             .cursor_col_resize(),
         DockEdge::Top => base
             .left_0()
             .right_0()
-            .bottom(-thin / 2.0)
-            .h(thin)
+            .bottom(out)
+            .h(width)
             .cursor_row_resize(),
         DockEdge::Bottom => base
             .left_0()
             .right_0()
-            .top(-thin / 2.0)
-            .h(thin)
+            .top(out)
+            .h(width)
             .cursor_row_resize(),
     };
     placed
@@ -228,6 +231,7 @@ pub fn rail(
     window: &WindowId,
     p: &Palette,
     radius: f32,
+    gap: f32,
 ) -> AnyElement {
     let edge = plan.edge;
     let resize_host = Arc::clone(host);
@@ -276,7 +280,7 @@ pub fn rail(
                 .rounded_b(px(radius))
                 .children(body),
         )
-        .child(splitter(edge, p))
+        .child(splitter(edge, gap, p))
         .into_any_element();
     match lit {
         Some(handle) => crate::chrome_slots::outlined(handle, true, element),
