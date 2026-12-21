@@ -59,7 +59,7 @@ pub struct Persisted {
     pub top_apps_merged: String,
     pub extra: Fields,
     pub row_tables: bool,
-    pub held: Option<Arc<crate::persistence::session::HeldSession>>,
+    pub held: Option<Arc<crate::persistence::session::held::HeldSession>>,
 }
 
 #[derive(Clone, Debug, Default)]

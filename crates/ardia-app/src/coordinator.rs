@@ -77,7 +77,7 @@ pub struct CoordinatorConfig {
     pub app_version: Option<String>,
     pub safe_mode: bool,
     pub relaunch_flags: crate::relaunch::RelaunchFlags,
-    pub private_launch: bool,
+    pub launch_window: Option<crate::launch_open::LaunchWindow>,
 }
 
 impl Default for CoordinatorConfig {
@@ -101,7 +101,7 @@ impl Default for CoordinatorConfig {
             app_version: None,
             safe_mode: false,
             relaunch_flags: Default::default(),
-            private_launch: false,
+            launch_window: None,
         }
     }
 }

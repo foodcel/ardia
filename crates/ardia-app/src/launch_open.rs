@@ -1276,7 +1276,7 @@ mod tests {
             Arc::new(store),
             engine,
             CoordinatorConfig {
-                private_launch: true,
+                launch_window: Some(super::LaunchWindow::Private),
                 ..CoordinatorConfig::default()
             },
         );

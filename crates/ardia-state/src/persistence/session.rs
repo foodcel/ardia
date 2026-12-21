@@ -9,14 +9,14 @@ use crate::persistence::migrations::{
 use crate::persistence::{DataDir, JsonProblem, Limits, PersistError, guard, version_field};
 use crate::profiles::Profile;
 use crate::settings::{Settings, SettingsMeta, with_retired_defaults};
-use crate::splits::SplitView;
-use crate::tabs::Tab;
 use crate::windows::{BrowserWindow, LEGACY_WINDOW_KEYS};
+use crate::{splits::SplitView, tabs::Tab};
 use indexmap::IndexMap;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 use std::collections::HashSet;
 
+pub mod held;
 mod unchanged;
 
 pub const SESSION: &str = "session.json";
@@ -80,7 +80,7 @@ pub struct SessionData {
     pub extra: Fields,
     pub row_tables: bool,
     pub windows_against_auto_hide_tabs: usize,
-    pub held: Option<HeldSession>,
+    pub held: Option<held::HeldSession>,
 }
 
 impl SessionData {
@@ -125,44 +125,9 @@ pub struct LoadOptions {
     pub hold_saved_windows: bool,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct HeldSession {
-    pub windows: IndexMap<WindowId, BrowserWindow>,
-    pub window_order: Vec<WindowId>,
-    pub focused_window_id: Option<WindowId>,
-    pub tabs: IndexMap<TabId, Tab>,
-    pub groups: IndexMap<GroupId, TabGroup>,
-    pub splits: IndexMap<SplitId, SplitView>,
-}
-
-impl HeldSession {
-    fn take(data: &mut SessionData) -> Option<HeldSession> {
-        if data.windows.is_empty() {
-            return None;
-        }
-        Some(HeldSession {
-            windows: std::mem::take(&mut data.windows),
-            window_order: std::mem::take(&mut data.window_order),
-            focused_window_id: data.focused_window_id.take(),
-            tabs: std::mem::take(&mut data.tabs),
-            groups: std::mem::take(&mut data.groups),
-            splits: std::mem::take(&mut data.splits),
-        })
-    }
-
-    pub fn saved_windows(&self) -> impl Iterator<Item = &BrowserWindow> + Clone {
-        self.window_order
-            .iter()
-            .filter_map(|id| self.windows.get(id))
-            .filter(|w| w.kind.is_saved())
-    }
-}
-
 impl LoadOptions {
     fn apply_launch_choice(self, data: &mut SessionData) {
-        if self.hold_saved_windows {
-            data.held = HeldSession::take(data);
-        }
+        held::HeldSession::hold(self.hold_saved_windows, data);
         if let Some(restore) = self.restore_session {
             data.settings.restore_session = restore;
         }
