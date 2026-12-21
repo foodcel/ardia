@@ -234,6 +234,36 @@ pub fn forget_recovery_watch(window: gpui::WindowId) {
 
 pub const LIVE_CONTEXTS: &[&str] = &["browser"];
 
+thread_local! {
+    /// The live one-press bindings, for the engine: it asks on this thread, with no `App` at hand,
+    /// whether Ardia wants a key the focused page left alone.
+    static PAGE_BINDINGS: std::cell::RefCell<Vec<PluginBinding>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The press, among the spellings of one key a page left alone, that a plugin shortcut is bound to.
+/// Sequences stay out: their later presses may be plain letters, which belong to the page.
+pub fn page_stroke(keys: &[String], private: bool) -> Option<Stroke> {
+    if crate::chrome_slots::latched() {
+        return None;
+    }
+    PAGE_BINDINGS.with_borrow(|bindings| {
+        keys.iter().find_map(|pressed| {
+            let pressed =
+                gpui::Keystroke::parse_with_os(pressed, gpui::OperatingSystem::Windows).ok()?;
+            let stroke = Stroke::from_keystroke(&pressed);
+            bindings
+                .iter()
+                .any(|binding| {
+                    binding.keys[0] == stroke
+                        && binding.active(LIVE_CONTEXTS)
+                        && (!private || crate::chrome_slots::private_allowed(&binding.owner))
+                })
+                .then_some(stroke)
+        })
+    })
+}
+
 pub type CommandSink = std::rc::Rc<dyn Fn(&str, &str, &mut App) -> bool>;
 
 #[derive(Default)]
@@ -629,22 +659,35 @@ impl PluginKeymapRegistry {
         }
         self.next += 1;
         self.bindings.push((self.next, binding));
-        self.cancel();
+        self.bindings_changed();
         Ok(KeymapHandle(self.next))
     }
 
     pub fn unregister(&mut self, handle: KeymapHandle) -> bool {
         let before = self.bindings.len();
         self.bindings.retain(|(id, _)| *id != handle.0);
-        self.cancel();
+        self.bindings_changed();
         self.bindings.len() != before
     }
 
     pub fn unregister_owner(&mut self, owner: &str) -> usize {
         let before = self.bindings.len();
         self.bindings.retain(|(_, binding)| binding.owner != owner);
-        self.cancel();
+        self.bindings_changed();
         before - self.bindings.len()
+    }
+
+    fn bindings_changed(&mut self) {
+        self.cancel();
+        PAGE_BINDINGS.with_borrow_mut(|page| {
+            page.clear();
+            page.extend(
+                self.bindings
+                    .iter()
+                    .filter(|(_, binding)| binding.keys.len() == 1)
+                    .map(|(_, binding)| binding.clone()),
+            );
+        });
     }
 
     pub fn pending(&self) -> &[Stroke] {

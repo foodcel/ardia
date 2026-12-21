@@ -365,6 +365,17 @@ impl Shell {
             ShellEffect::DismissOverlay { window, generation } => {
                 crate::popup_host::dismiss_overlay(&self.coordinator, &window, generation, cx)
             }
+            ShellEffect::RunPluginKey { window, stroke } => {
+                if let Some(handle) = self.coordinator.gpui_window(&window) {
+                    ardia_ui::keybindings::plugins::dispatch_live_in(
+                        Some(handle.window_id()),
+                        stroke,
+                        ardia_ui::sidebar::motion_clock::now(),
+                        ardia_ui::chrome_slots::private_window(window.as_str()),
+                        cx,
+                    );
+                }
+            }
             ShellEffect::RunPageShortcut {
                 window,
                 command,

@@ -117,7 +117,7 @@ stays off, and Ardia never installs it for you.
 | `ardia/browser` | `call(method, params)` across Ardia's control catalog, `methods()`, `windows()`. Page-reading/driving methods (`tabs.snapshot`, `tabs.pageDelta`, `tabs.networkDelta`, `tabs.act`, `tabs.waitSettled`, `tabs.hitTest`, `tabs.click`, `tabs.screenshot`, `tabs.diagnostics`, `tabs.input`, `tabs.setInterceptors`, `tabs.getInterceptors`, `tabs.answerDialog`, `offscreen`) require `cdp`, `extensions.*` requires `extensions`, `downloads.open`/`downloads.reveal` require `process`, and `files.*`, `passwords.*`, `autofill.*`, `permissions.*`, `sites.set`/`sites.reset`, `downloads.setSettings`/`downloads.keep`, `devtools.*` (use `ardia/cdp`), and `test.*` are excluded. |
 | `ardia/cdp` | `attach(tabId)`, `send`, `detach`; events `event`, `detached`. |
 | `ardia/theme` | `current`, `isDark`; event `changed`. |
-| `ardia/shortcuts` | `register(command, keys, { when })`, `unregister`; event `fired`. Chords must start with Cmd, Ctrl, Alt or a function key. |
+| `ardia/shortcuts` | `register(command, keys, { when })`, `unregister`; event `fired`. Chords must start with Cmd, Ctrl, Alt or a function key. On Windows and Linux they also fire while a web page has focus, once the page has left the key alone: Ardia's own shortcut for that key wins there, a held key fires once, and sequences of several presses stay with the page. |
 | `ardia/chrome` | `slots`, `registerSlot`, `registerDock`, `setDock`, `dockState`, `unregister`, `commands`, `notify`; event `command`. |
 
 ## Dock rails

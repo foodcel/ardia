@@ -6391,6 +6391,72 @@ mod tests {
     }
 
     #[test]
+    fn a_windows_page_hands_unhandled_plugin_shortcuts_to_its_window() {
+        use ardia_engine::{HostPolicy, KeyEvent, Modifiers};
+        use ardia_ui::keybindings::plugins::{PluginBinding, PluginKeymapRegistry, Stroke};
+
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let h = SlotApp::build(EngineBackend::Windows, false);
+        let engine_window = h.app.engine_window(&h.window).expect("attached");
+        let policy = crate::policy::AppPolicy::new(h.app.weak(), Vec::new());
+        let press = |key_code: u16, modifiers: Modifiers| KeyEvent {
+            key_code,
+            modifiers,
+            ..KeyEvent::default()
+        };
+        let alone = Modifiers::NONE;
+        let ctrl = Modifiers::CONTROL;
+        let ctrl_alt = ctrl | Modifiers::OPTION;
+        h.app.take_effects();
+        assert!(!policy.handle_key(engine_window, &press(0x73, alone)));
+
+        let mut registry = PluginKeymapRegistry::new();
+        for keys in ["f4", "ctrl-alt-1", "ctrl-f", "ctrl-t", "ctrl-alt-k p"] {
+            registry
+                .register(PluginBinding::new("plugin:p", "p.run", keys).unwrap())
+                .unwrap();
+        }
+        for (event, keys) in [
+            (press(0x73, alone), "f4"),
+            (press(0x31, ctrl_alt), "ctrl-alt-1"),
+        ] {
+            assert!(!policy.pre_handle_key(engine_window, &event), "page first");
+            assert!(policy.handle_key(engine_window, &event), "{keys}");
+            assert_eq!(
+                h.app.take_effects(),
+                [ShellEffect::RunPluginKey {
+                    window: h.window.clone(),
+                    stroke: Stroke::parse(keys).unwrap(),
+                }]
+            );
+            let held = KeyEvent {
+                is_repeat: true,
+                ..event
+            };
+            assert!(!policy.handle_key(engine_window, &held), "held {keys}");
+        }
+        for event in [
+            press(0x31, alone),
+            press(0x54, ctrl),
+            press(0x4B, ctrl_alt),
+            press(0x50, alone),
+        ] {
+            assert!(!policy.handle_key(engine_window, &event), "{event:?}");
+        }
+        assert!(h.app.take_effects().is_empty());
+
+        assert!(policy.handle_key(engine_window, &press(0x46, ctrl)));
+        assert!(
+            matches!(h.app.take_effects().as_slice(),
+                [ShellEffect::RunCommand { command, .. }] if command == "findInPage"),
+            "Ardia's own shortcut wins"
+        );
+
+        registry.unregister_owner("plugin:p");
+        assert!(!policy.handle_key(engine_window, &press(0x73, alone)));
+    }
+
+    #[test]
     fn chrome_extensions_opened_from_chrome_settings_joins_ardias_tabs_on_windows() {
         let _scope = crate::control_scope::ControlScope::isolated();
         let _telemetry = crate::telemetry::test_client::start_isolated(true);

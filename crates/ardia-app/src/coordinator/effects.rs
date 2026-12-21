@@ -78,6 +78,10 @@ pub enum ShellEffect {
         window: WindowId,
         generation: u64,
     },
+    RunPluginKey {
+        window: WindowId,
+        stroke: ardia_ui::keybindings::plugins::Stroke,
+    },
     RunPageShortcut {
         window: WindowId,
         command: String,

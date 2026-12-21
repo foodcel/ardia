@@ -428,7 +428,16 @@ impl AppCoordinator {
             little_ardia,
             reach,
         ) else {
-            return false;
+            // Ardia's own shortcuts were asked first, and the page before them.
+            if reach == PageKeyReach::Reserved || event.is_repeat {
+                return false;
+            }
+            let private = ardia_ui::chrome_slots::private_window(window.as_str());
+            let Some(stroke) = ardia_ui::keybindings::plugins::page_stroke(&keys, private) else {
+                return false;
+            };
+            self.effect(crate::coordinator::ShellEffect::RunPluginKey { window, stroke });
+            return true;
         };
         if platform == Platform::Windows {
             if ardia_ui::keybindings::is_reserved_on(platform, &command) {
