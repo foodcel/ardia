@@ -6,7 +6,7 @@ use ardia_state::docks::{DockEdge, DockOp, Docks, MIN_DOCK_SIZE};
 use ardia_state::{Action, WindowId};
 use ardia_theme::motion::Spring;
 use gpui::{
-    AnyElement, App, Context, DragMoveEvent, IntoElement, MouseButton, MouseDownEvent,
+    AnyElement, App, Context, Div, DragMoveEvent, IntoElement, MouseButton, MouseDownEvent,
     ParentElement, Pixels, Point, Render, SharedString, Styled, Window, div, prelude::*,
 };
 
@@ -39,6 +39,10 @@ pub struct RailPlan {
     least: [f32; 2],
     /// The size it is laid out at once the rails share the window; `rect` is the part slid in.
     full: f32,
+    /// The size its content keeps while the rail slides between sizes: the opened one.
+    laid: f32,
+    /// `laid`, as `full` is to `size`.
+    wide: f32,
 }
 
 impl RailPlan {
@@ -63,6 +67,29 @@ impl RailPlan {
     pub fn opens_over_page(&self) -> bool {
         self.floats() && self.full > PUSHED_STRIP
     }
+
+    /// Whether the rail holds more than an icon column, or does once its slide ends or began.
+    fn opened(&self) -> bool {
+        self.wide > PUSHED_STRIP
+    }
+
+    /// The room an opened rail's content keeps while the rail slides. It has it anyway at rest.
+    fn standing(&self) -> Option<Pixels> {
+        let slides = self.shown < 1.0 || self.size != self.laid;
+        (slides && self.opened()).then(|| {
+            let handle = if self.floats() {
+                crate::window::layout::RESIZE_HANDLE
+            } else {
+                0.0
+            };
+            // The rail's border is a pixel on either side.
+            px(self.wide - handle) - gpui::px(2.0)
+        })
+    }
+}
+
+fn extent(edge: DockEdge, rect: Rect) -> f32 {
+    if edge.sizes_width() { rect.w } else { rect.h }
 }
 
 /// `Motion` settles within a fraction of one unit: a sidebar's width or so, as for the sidebar.
@@ -80,6 +107,7 @@ struct RailSlide {
     known: bool,
     came: Option<Instant>,
     slides_in: bool,
+    laid: f32,
     /// What is drawn while the rail slides out: a collapsed rail has no plan of its own.
     last: Option<RailPlan>,
 }
@@ -119,6 +147,7 @@ impl RailSlides {
                 known: false,
                 came: None,
                 slides_in: false,
+                laid: 0.0,
                 last: None,
             })
         });
@@ -162,6 +191,11 @@ impl RailSlides {
                     _ => continue,
                 },
             };
+            let target = slide.size.target() * SLIDE_UNIT;
+            if target > PUSHED_STRIP || !slide.size.running(now) {
+                slide.laid = target;
+            }
+            plan.laid = slide.laid;
             plan.size = slide.size.value(now) * SLIDE_UNIT;
             plan.shown = slide.shown.value(now);
             plan.least = [slide.size.least(now) * SLIDE_UNIT, slide.shown.least(now)];
@@ -225,6 +259,8 @@ pub fn plan(docks: &Docks, private: bool) -> Vec<RailPlan> {
                 shown: 1.0,
                 least: [size, 1.0],
                 full: 0.0,
+                laid: size,
+                wide: 0.0,
             })
         })
         .collect()
@@ -232,25 +268,25 @@ pub fn plan(docks: &Docks, private: bool) -> Vec<RailPlan> {
 
 pub fn reserve(plans: &mut [RailPlan], layout: &mut ChromeLayout, side_room: f32) -> Option<Rect> {
     let mut rooms = DockRooms::from([0.0; 4]);
+    let mut laid = [0.0; 4];
     for plan in plans.iter().filter(|plan| !plan.floats()) {
         let slot = edge_slot(plan.edge);
         rooms.sizes[slot] = plan.size;
         rooms.shown[slot] = plan.shown;
         [rooms.least[0][slot], rooms.least[1][slot]] = plan.least;
+        laid[slot] = plan.laid;
     }
+    let mut still = *layout;
+    let (laid, _) = still.reserve_docks_and_side_panels(laid, side_room);
     let (rects, side) = layout.reserve_docks_and_side_panels(rooms, side_room);
     let gap = layout.frame.split_gap.max(0.0);
     for plan in plans.iter_mut().filter(|plan| !plan.floats()) {
         let rect = rects[edge_slot(plan.edge)].filter(|rect| rect.w > 0.0 && rect.h > 0.0);
+        // The rail slides together with the gap after it.
         plan.full = rect.map_or(0.0, |rect| {
-            // The rail slides together with the gap after it.
-            let reached = if plan.edge.sizes_width() {
-                rect.w
-            } else {
-                rect.h
-            };
-            (reached + gap) / plan.shown - gap
+            (extent(plan.edge, rect) + gap) / plan.shown - gap
         });
+        plan.wide = laid[edge_slot(plan.edge)].map_or(0.0, |rect| extent(plan.edge, rect));
         plan.rect = rect;
     }
     float_over(plans, layout.page_area());
@@ -268,16 +304,17 @@ pub fn reserve(plans: &mut [RailPlan], layout: &mut ChromeLayout, side_room: f32
 /// Places the floating rails along their edges of `area`, the page and their own strips beside it.
 pub fn float_over(plans: &mut [RailPlan], area: Rect) {
     let mut sizes = [0.0; 4];
+    let mut laid = [0.0; 4];
     for plan in plans.iter().filter(|plan| plan.floats()) {
         sizes[edge_slot(plan.edge)] = plan.size;
+        laid[edge_slot(plan.edge)] = plan.laid;
     }
     let rects = over_page(sizes, area);
+    let laid = over_page(laid, area);
     for plan in plans.iter_mut().filter(|plan| plan.floats()) {
         let rect = rects[edge_slot(plan.edge)];
-        plan.full = rect.map_or(0.0, |rect| match plan.edge {
-            DockEdge::Left | DockEdge::Right => rect.w,
-            DockEdge::Top | DockEdge::Bottom => rect.h,
-        });
+        plan.full = rect.map_or(0.0, |rect| extent(plan.edge, rect));
+        plan.wide = laid[edge_slot(plan.edge)].map_or(0.0, |rect| extent(plan.edge, rect));
         let reached = plan.full * plan.shown;
         plan.rect = rect
             .map(|rect| match plan.edge {
@@ -290,25 +327,39 @@ pub fn float_over(plans: &mut [RailPlan], area: Rect) {
     }
 }
 
-/// The whole rail, sliding in from its edge behind the part of the window it has reached.
+/// The whole rail behind the part of the window it has reached: an icon column slides in from its
+/// edge, and an opened rail stands still while its own edge uncovers it, as it does for a panel
+/// opened beside the icons.
 fn slid(plan: &RailPlan, element: AnyElement) -> AnyElement {
     if plan.shown >= 1.0 {
         return element;
     }
     let full = px(plan.full);
     let rail = div().absolute();
-    let rail = match plan.edge {
-        DockEdge::Left => rail.right_0().top_0().h_full().w(full),
-        DockEdge::Right => rail.left_0().top_0().h_full().w(full),
-        DockEdge::Top => rail.bottom_0().left_0().w_full().h(full),
-        DockEdge::Bottom => rail.top_0().left_0().w_full().h(full),
+    let held_by = match (plan.edge, plan.opened()) {
+        (edge, true) => edge,
+        (DockEdge::Left, false) => DockEdge::Right,
+        (DockEdge::Right, false) => DockEdge::Left,
+        (DockEdge::Top, false) => DockEdge::Bottom,
+        (DockEdge::Bottom, false) => DockEdge::Top,
     };
+    let rail = held(rail, held_by, full);
     div()
         .size_full()
         .relative()
         .overflow_hidden()
         .child(rail.child(element))
         .into_any_element()
+}
+
+/// `extent` of `rail` along `edge` of its parent.
+fn held(rail: Div, edge: DockEdge, extent: Pixels) -> Div {
+    match edge {
+        DockEdge::Left => rail.left_0().top_0().h_full().w(extent),
+        DockEdge::Right => rail.right_0().top_0().h_full().w(extent),
+        DockEdge::Top => rail.top_0().left_0().w_full().h(extent),
+        DockEdge::Bottom => rail.bottom_0().left_0().w_full().h(extent),
+    }
 }
 
 /// The floating rails' places, with the corners of the pushed ones: the side rails take the page's
@@ -480,6 +531,14 @@ pub fn rail(
             None => crate::chrome_slots::Portal::new(panel.view.clone()).into_any_element(),
         });
     let lit = plan.lit(crate::chrome_slots::highlighted());
+    let title = plan.shows_header().then(|| header(plan, host, window, p));
+    let body = div()
+        .flex_1()
+        .min_h_0()
+        .min_w_0()
+        .overflow_hidden()
+        .rounded_b(px(radius))
+        .children(body);
     let element = div()
         .id(SharedString::from(format!("dock-rail-{}", edge.as_str())))
         .debug_selector(move || format!("dock-rail-{}", edge.as_str()))
@@ -505,17 +564,22 @@ pub fn rail(
                     size: dragged_size(drag, PRESS.get(), event.event.position),
                 },
             );
-        })
-        .children(plan.shows_header().then(|| header(plan, host, window, p)))
-        .child(
-            div()
-                .flex_1()
-                .min_h_0()
-                .min_w_0()
-                .overflow_hidden()
-                .rounded_b(px(radius))
-                .children(body),
-        )
+        });
+    let element = match plan.standing() {
+        None => element.children(title).child(body),
+        Some(room) => {
+            let content = held(div().absolute().flex().flex_col(), edge, room);
+            let content = content.children(title).child(body);
+            element.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .overflow_hidden()
+                    .child(crate::content::web_slot::standing_pages(content)),
+            )
+        }
+    };
+    let element = element
         .child(splitter(edge, size, gap, p))
         .into_any_element();
     match lit {
@@ -705,16 +769,27 @@ mod tests {
         }
 
         fn register(&self, cx: &mut TestAppContext, slides_in: bool) -> chrome_slots::SlotHandle {
+            let blank = cx.update(|cx| cx.new(|_| Blank).into());
+            self.register_view(cx, slides_in, true, blank)
+        }
+
+        fn register_view(
+            &self,
+            cx: &mut TestAppContext,
+            slides_in: bool,
+            float: bool,
+            view: gpui::AnyView,
+        ) -> chrome_slots::SlotHandle {
             cx.update(|cx| {
                 let panel = DockPanel {
                     id: "p.rail".into(),
                     title: "Rail".into(),
                     owner: "plugin:p".into(),
                     header: false,
-                    float: true,
+                    float,
                     slides_in,
                     for_window: None,
-                    view: cx.new(|_| Blank).into(),
+                    view,
                 };
                 chrome_slots::register_dock_panel(DockEdge::Left, panel, cx)
             })
@@ -745,6 +820,100 @@ mod tests {
                 .map(|hole| hole.frame.x + hole.frame.width - hole.frame.x.max(page.x))
                 .fold(0.0, f64::max);
             (page.x - self.edge_x, covered)
+        }
+
+        /// Where `tab`'s page is, and how much of its width is seen, `ms` later.
+        fn page(
+            &self,
+            cx: &mut TestAppContext,
+            tab: &ardia_state::TabId,
+            ms: u64,
+        ) -> Option<(ardia_engine::Rect, f64)> {
+            self.after(cx, ms);
+            let host = &self.browser.host;
+            let slots = host.measured_page_slots();
+            let (_, frame) = slots.into_iter().find(|(at, _)| at == tab)?;
+            let cut = host
+                .measured_page_holes_for(tab)
+                .iter()
+                .map(|cut| cut.frame.width)
+                .sum::<f64>();
+            Some((frame, frame.width - cut))
+        }
+    }
+
+    /// An icon column with a page beside it.
+    struct WebPanel(ardia_state::TabId);
+
+    impl Render for WebPanel {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let page = crate::window::viewports::tab_viewport(self.0.clone());
+            div()
+                .size_full()
+                .flex()
+                .flex_row()
+                .child(div().w(px(PUSHED_STRIP)).h_full().flex_none())
+                .child(div().flex_1().min_w_0().h_full().child(page))
+        }
+    }
+
+    #[gpui::test]
+    fn a_sliding_panels_page_keeps_its_size_and_place_while_the_rails_edge_uncovers_it(
+        cx: &mut TestAppContext,
+    ) {
+        let edge = DockEdge::Left;
+        let opened = DockOp::Resize {
+            edge,
+            size: PUSHED_STRIP + 300.0,
+        };
+        let closed = DockOp::Resize {
+            edge,
+            size: PUSHED_STRIP,
+        };
+        for float in [true, false] {
+            let sliding = Sliding::open(cx);
+            let main = sliding.browser.active();
+            let side = sliding.browser.new_tab(cx, "https://example.com/side");
+            sliding.browser.activate_tab(cx, &main);
+            let view = cx.update(|cx| cx.new(|_| WebPanel(side.clone())).into());
+            let handle = sliding.register_view(cx, false, float, view);
+            sliding.act(cx, opened.clone());
+            let (rest, seen) = sliding.page(cx, &side, 1000).expect("the panel is open");
+            assert!(rest.width > 200.0, "{rest:?}");
+            assert_eq!(seen, rest.width);
+
+            for (op, opens) in [
+                (closed.clone(), false),
+                (opened.clone(), true),
+                (DockOp::Collapse { edge }, false),
+                (DockOp::Open { edge }, true),
+            ] {
+                sliding.act(cx, op);
+                let mut steps = Vec::new();
+                sliding.after(cx, 0);
+                for _ in 0..12 {
+                    let Some((frame, seen)) = sliding.page(cx, &side, 10) else {
+                        continue;
+                    };
+                    assert_eq!(
+                        (frame.width, frame.height),
+                        (rest.width, rest.height),
+                        "float {float}: the page is never sized along"
+                    );
+                    if seen > 0.0 {
+                        assert_eq!(frame, rest, "float {float}: nor moved along");
+                        steps.push(seen);
+                    }
+                }
+                assert!(steps.len() > 3, "float {float}: {steps:?}");
+                assert!(
+                    steps.windows(2).all(|step| (step[0] < step[1]) == opens),
+                    "float {float}: {steps:?}"
+                );
+                let last = sliding.page(cx, &side, 1000);
+                assert_eq!(last, opens.then_some((rest, rest.width)), "float {float}");
+            }
+            assert!(cx.update(|cx| handle.dispose(cx)));
         }
     }
 

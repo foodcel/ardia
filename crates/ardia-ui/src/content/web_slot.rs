@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -22,6 +22,8 @@ use crate::window::chrome::{Chrome, tab_title};
 struct Measured {
     frames: Vec<(TabId, Rect)>,
     holes: Vec<(usize, PageHole)>,
+    /// What a sliding rail hides of its own pages.
+    cuts: Vec<(TabId, PageHole)>,
     shades: Vec<(usize, f32)>,
 }
 
@@ -29,7 +31,11 @@ type Shared = Rc<RefCell<Measured>>;
 
 thread_local! {
     static OPEN_SLOTS: RefCell<HashMap<gpui::WindowId, Shared>> = RefCell::new(HashMap::new());
+    static STANDING: Cell<bool> = const { Cell::new(false) };
 }
+
+/// How far to the left of its place a page is first shown: out of every screen.
+const PARKED: f64 = 32_000.0;
 
 #[derive(Clone, Default)]
 pub(crate) struct PageSlots(Shared);
@@ -59,8 +65,9 @@ impl PageSlots {
                     open.remove(&window_id);
                 }
             });
-            let measured = taken.0.take();
-            let holes = holes_by_tab(&measured.frames, &measured.holes);
+            let mut measured = taken.0.take();
+            let mut holes = holes_by_tab(&measured.frames, &measured.holes);
+            holes.append(&mut measured.cuts);
             if window.shades_foreign_windows() {
                 window.set_foreign_window_shades(page_shades(&measured));
             }
@@ -79,8 +86,18 @@ impl PageSlots {
         let tab = tab.clone();
         canvas(
             move |bounds, window, _| {
-                let bounds = window.visible_native_view_bounds(bounds);
-                if let Some(frame) = device_frame(bounds, window.scale_factor()) {
+                let shown = window.visible_native_view_bounds(bounds);
+                let scale = window.scale_factor();
+                if standing() {
+                    let window_id = window.window_handle().window_id();
+                    let fresh = crate::window::viewports::measured(window_id, &tab).is_none();
+                    if let Some((frame, cuts)) = standing_page(bounds, shown, fresh, scale) {
+                        let mut measured = measured.borrow_mut();
+                        let cuts = cuts.into_iter().map(|cut| (tab.clone(), cut));
+                        measured.cuts.extend(cuts);
+                        measured.frames.push((tab, frame));
+                    }
+                } else if let Some(frame) = device_frame(shown, scale) {
                     measured.borrow_mut().frames.push((tab, frame));
                 }
             },
@@ -89,6 +106,103 @@ impl PageSlots {
         .absolute()
         .inset_0()
     }
+}
+
+/// Whether the pages drawn now are in a sliding rail.
+pub(crate) fn standing() -> bool {
+    STANDING.get()
+}
+
+/// The pages in `child`, a sliding rail's content, stand whole where the slide leaves them, and only
+/// their cut follows the rail's edge. The engine places a page and cuts it in two steps, so a page
+/// that moved along would show past the edge, and one sized along would wrap its text anew.
+pub(crate) fn standing_pages(child: impl IntoElement) -> impl IntoElement {
+    StandingPages(child.into_any_element())
+}
+
+struct StandingPages(AnyElement);
+
+impl IntoElement for StandingPages {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl gpui::Element for StandingPages {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&gpui::GlobalElementId>,
+        _inspector_id: Option<&gpui::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (gpui::LayoutId, Self::RequestLayoutState) {
+        (self.0.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&gpui::GlobalElementId>,
+        _inspector_id: Option<&gpui::InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let outer = STANDING.replace(true);
+        self.0.prepaint(window, cx);
+        STANDING.set(outer);
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&gpui::GlobalElementId>,
+        _inspector_id: Option<&gpui::InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        _prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.0.paint(window, cx);
+    }
+}
+
+/// A page's whole frame and what to cut from it so that only `shown` is seen. Windows drops a
+/// window's cut as it first shows, so a page none of which is seen yet waits out of sight.
+fn standing_page(
+    whole: Bounds<Pixels>,
+    shown: Bounds<Pixels>,
+    fresh: bool,
+    scale: f32,
+) -> Option<(Rect, Vec<PageHole>)> {
+    let mut frame = device_frame(whole, scale)?;
+    let Some(shown) = device_frame(shown, scale).filter(|_| !fresh) else {
+        frame.x -= PARKED;
+        return Some((frame, vec![PageHole::new(frame, 0.0)]));
+    };
+    let right = shown.x + shown.width;
+    let bottom = shown.y + shown.height;
+    let cuts = [
+        (frame.x, frame.y, shown.x - frame.x, frame.height),
+        (right, frame.y, frame.x + frame.width - right, frame.height),
+        (shown.x, frame.y, shown.width, shown.y - frame.y),
+        (
+            shown.x,
+            bottom,
+            shown.width,
+            frame.y + frame.height - bottom,
+        ),
+    ];
+    let cuts = cuts
+        .into_iter()
+        .filter(|(_, _, width, height)| *width > 0.0 && *height > 0.0)
+        .map(|(x, y, width, height)| PageHole::new(Rect::new(x, y, width, height), 0.0));
+    Some((frame, cuts.collect()))
 }
 
 fn holes_by_tab(frames: &[(TabId, Rect)], holes: &[(usize, PageHole)]) -> Vec<(TabId, PageHole)> {
@@ -1319,6 +1433,88 @@ mod tests {
             vec![(main.clone(), scrim), (main, menu), (peek, menu)]
         );
         assert!(holes_by_tab(&frames, &[(0, menu)]).is_empty());
+    }
+
+    /// The same half-hidden page twice: in a sliding rail, then anywhere else.
+    struct ClippedPagesProbe(Arc<dyn crate::UiHost>);
+
+    impl gpui::Render for ClippedPagesProbe {
+        fn render(
+            &mut self,
+            window: &mut Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            let slots = PageSlots::collect(&self.0, &WindowId::new("probe"), window, cx)
+                .expect("the mock host tracks page slots");
+            let clipped = |tab: &str| {
+                let page = div()
+                    .absolute()
+                    .left(gpui::px(-40.0))
+                    .top_0()
+                    .w(gpui::px(300.0))
+                    .h(gpui::px(200.0))
+                    .child(slots.measure(&TabId::new(tab)));
+                div()
+                    .absolute()
+                    .left(gpui::px(100.0))
+                    .top(gpui::px(50.0))
+                    .w(gpui::px(120.0))
+                    .h(gpui::px(80.0))
+                    .overflow_hidden()
+                    .child(page)
+            };
+            div()
+                .size_full()
+                .relative()
+                .child(standing_pages(clipped("sliding")))
+                .child(clipped("page"))
+        }
+    }
+
+    #[gpui::test]
+    fn only_a_sliding_rails_page_is_measured_past_what_is_seen_of_it(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mock = crate::mock::MockUiHost::new(Arc::new(ardia_state::BrowserStore::in_memory(
+            ardia_state::BrowserState::default(),
+            ardia_state::IdGen::with_launch("standing-probe"),
+        )));
+        mock.enable_page_slots();
+        let host: Arc<dyn crate::UiHost> = mock.clone();
+        let window = cx.add_window(|_, _| ClippedPagesProbe(host));
+        let visual = gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.simulate_resize(gpui::size(gpui::px(800.0), gpui::px(600.0)));
+        visual.simulate_scale_factor_change(1.0);
+        cx.run_until_parked();
+        let (sliding, page) = (TabId::new("sliding"), TabId::new("page"));
+        let whole = Rect::new(60.0 - PARKED, 50.0, 300.0, 200.0);
+        let seen = Rect::new(100.0, 50.0, 120.0, 80.0);
+        assert_eq!(
+            mock.measured_page_slots(),
+            [(sliding.clone(), whole), (page.clone(), seen)]
+        );
+        assert_eq!(
+            mock.measured_page_holes_for(&sliding),
+            [PageHole::new(whole, 0.0)]
+        );
+        assert!(mock.measured_page_holes_for(&page).is_empty());
+    }
+
+    #[test]
+    fn a_standing_page_is_cut_all_around_what_is_seen_of_it() {
+        let at = |x: f32, y: f32, w: f32, h: f32| {
+            let [x, y, w, h] = [x, y, w, h].map(gpui::px);
+            Bounds::new(gpui::point(x, y), gpui::size(w, h))
+        };
+        let whole = at(60.0, 50.0, 300.0, 200.0);
+        let (frame, cuts) = standing_page(whole, at(100.0, 70.0, 120.0, 80.0), false, 1.0).unwrap();
+        assert_eq!(frame, Rect::new(60.0, 50.0, 300.0, 200.0));
+        let area = |rect: Rect| rect.width * rect.height;
+        let cut: f64 = cuts.iter().map(|cut| area(cut.frame)).sum();
+        assert_eq!(cuts.len(), 4);
+        assert_eq!(cut, area(frame) - 120.0 * 80.0);
+        let (_, cuts) = standing_page(whole, whole, false, 1.0).unwrap();
+        assert!(cuts.is_empty(), "nothing is cut from a page in full sight");
     }
 
     struct ScaledHoleProbe {

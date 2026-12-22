@@ -502,14 +502,13 @@ impl Element for TabViewport {
         if self.live {
             note_host(window.window_handle().window_id(), window.current_view());
         }
-        if self.live
-            && record_bounds(
-                window.window_handle().window_id(),
-                &self.tab,
-                bounds,
-                window.content_mask().bounds,
-            )
-        {
+        // A page in a sliding rail is awake from the first step, before any of it is seen.
+        let mask = if crate::content::web_slot::standing() {
+            bounds
+        } else {
+            window.content_mask().bounds
+        };
+        if self.live && record_bounds(window.window_handle().window_id(), &self.tab, bounds, mask) {
             window.defer(cx, |window, _| window.refresh());
         }
         if let Some(child) = self.child.as_mut() {

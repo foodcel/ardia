@@ -138,7 +138,8 @@ These calls need `capabilities.chrome`:
   wider than that covers it.
 - Rails slide like the sidebar when they are opened, closed or resized by `setDock`. A rail that
   comes with its plugin is just there; `registerDock({ ..., slide: true })` slides it in, for a rail
-  the user has just asked for.
+  the user has just asked for. An opened rail's content, pages included, keeps its full size and
+  place while the rail's edge uncovers or covers it, so nothing wraps anew on the way.
 - `setDock({ edge, size?, open?, windowId? })` sets the rail's size in points (40 to 1600) and
   opens or closes it, in every window the plugin can see, or only in `windowId`. The user can still
   drag the edge; a later `setDock` wins. A `windowId` that has closed changes nothing.
