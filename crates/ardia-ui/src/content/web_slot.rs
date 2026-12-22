@@ -122,14 +122,6 @@ pub(crate) fn standing_pages(child: impl IntoElement) -> impl IntoElement {
 
 struct StandingPages(AnyElement);
 
-impl IntoElement for StandingPages {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl gpui::Element for StandingPages {
     type RequestLayoutState = ();
     type PrepaintState = ();
